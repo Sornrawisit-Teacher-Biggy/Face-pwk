@@ -141,17 +141,40 @@ class Gallery:
             if not c or c.get("key") != it.get("key") or c.get("model") != self.model_tag:
                 todo.append(it)
         with self.lock:
-            for fid in [k for k in self.photo_cache if k not in seen_ids and not k.startswith("cam:")]:
+            # remember analysed photos by content so a renamed / moved file is not analysed again
+            by_sha = {m["sha1"]: m for m in self.photo_cache.values()
+                      if m.get("sha1") and m.get("model") == self.model_tag}
+            removed = [k for k in self.photo_cache if k not in seen_ids and not k.startswith("cam:")]
+            for fid in removed:
                 del self.photo_cache[fid]
+        if not todo and not removed:
+            return {"processed": 0, "reused": 0, "no_face": [], "persons": len(self.persons), "changed": False}
         progress(phase="enroll", total=len(todo), done=0,
                  message=f"🧠 สร้างลายเซ็นใบหน้า {len(todo)} รูป ...")
-        noface = []
+        noface, reused = [], 0
         for i, it in enumerate(todo, 1):
             info = parse_person(it["name"], it.get("path", []))
-            img = read_image(it["local"])
-            entry = {"id": it["id"], "key": it.get("key"), "model": self.model_tag,
+            try:
+                with open(it["local"], "rb") as fh:
+                    raw = fh.read()
+            except OSError:
+                raw = b""
+            sha = hashlib.sha1(raw).hexdigest() if raw else ""
+            entry = {"id": it["id"], "key": it.get("key"), "model": self.model_tag, "sha1": sha,
                      "pid": info["pid"], "name": info["name"], "code": info["code"],
                      "dept": info["dept"], "file": it["name"], "emb": None}
+            old = by_sha.get(sha)
+            prev = self.photo_cache.get(it["id"])
+            if old is None and prev and prev.get("key") == "moved" and prev.get("model") == self.model_tag:
+                old = prev
+            img = None
+            if old is not None and old.get("emb") is not None:
+                for k in ("emb", "det", "bbox", "face_px", "thumb"):
+                    if k in old:
+                        entry[k] = old[k]
+                reused += 1
+            else:
+                img = read_image(raw) if raw else None
             if img is not None:
                 face, emb = engine.largest_face_embedding(img)
                 if face is not None:
@@ -173,7 +196,19 @@ class Gallery:
                 self.save()
         self._rebuild_persons()
         self.save()
-        return {"processed": len(todo), "no_face": noface, "persons": len(self.persons)}
+        return {"processed": len(todo) - reused, "reused": reused, "no_face": noface,
+                "persons": len(self.persons), "changed": True}
+
+    def rekey(self, moved: dict):
+        """Photos that moved from Drive ids to local-folder ids keep their embeddings."""
+        if not moved:
+            return
+        with self.lock:
+            for old_id, new_id in moved.items():
+                m = self.photo_cache.pop(old_id, None)
+                if m is not None and new_id not in self.photo_cache:
+                    m["id"], m["key"] = new_id, "moved"      # key refreshed on next scan via sha1
+                    self.photo_cache[new_id] = m
 
     def add_camera_samples(self, pid: str, name: str, dept: str, embs: list, thumb_img=None):
         """Enroll / reinforce a person from the live camera."""

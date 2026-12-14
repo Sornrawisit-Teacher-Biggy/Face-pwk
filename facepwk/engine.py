@@ -281,3 +281,88 @@ class FaceEngine:
             return None, None
         self.embed(img, [best])
         return best, best.embedding
+
+
+# --------------------------------------------------------------------------- emotion
+EMO_CLASSES = ["anger", "contempt", "disgust", "fear", "happiness", "neutral", "sadness", "surprise"]
+_EMO_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+_EMO_STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+# key -> (Thai label, emoji, colour)
+EMO_LABELS = {
+    "very_happy": ("สุขมาก", "😄", "#16A34A"),
+    "smile": ("ยิ้ม · สุขเล็กน้อย", "🙂", "#65A30D"),
+    "neutral": ("เฉยๆ", "😐", "#64748B"),
+    "gloomy": ("อมทุกข์", "😕", "#7C3AED"),
+    "sad": ("เสียใจ", "😔", "#2563EB"),
+    "crying": ("ร้องไห้ · เสียใจมาก", "😢", "#1D4ED8"),
+    "worried": ("กังวล", "😟", "#D97706"),
+    "stressed": ("เครียด", "😣", "#DC2626"),
+    "surprised": ("ประหลาดใจ", "😮", "#DB2777"),
+}
+
+
+def emotion_crop(img: np.ndarray, bbox) -> np.ndarray:
+    """Square crop around the face box with a small margin (what HSEmotion was trained on)."""
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    s = max(x2 - x1, y2 - y1) * 1.1 / 2
+    h, w = img.shape[:2]
+    a, b = int(max(cx - s, 0)), int(max(cy - s, 0))
+    c, d = int(min(cx + s, w)), int(min(cy + s, h))
+    crop = img[b:d, a:c]
+    return crop if crop.size else np.zeros((224, 224, 3), np.uint8)
+
+
+class EmotionNet:
+    """HSEmotion EfficientNet-B0 (AffectNet, Apache-2.0): 8 emotions + valence/arousal."""
+
+    def __init__(self, path: str):
+        self.session = _session(path, threads=2)
+        self.input_name = self.session.get_inputs()[0].name
+        self._lock = threading.Lock()
+
+    def predict(self, crops: list[np.ndarray]) -> list[dict]:
+        if not crops:
+            return []
+        x = np.stack([cv2.resize(cv2.cvtColor(c, cv2.COLOR_BGR2RGB), (224, 224)).astype(np.float32) / 255.0
+                      for c in crops])
+        x = ((x - _EMO_MEAN) / _EMO_STD).transpose(0, 3, 1, 2).astype(np.float32)
+        with self._lock:
+            out = self.session.run(None, {self.input_name: x})[0]
+        logits = out[:, :8]
+        e = np.exp(logits - logits.max(axis=1, keepdims=True))
+        probs = e / e.sum(axis=1, keepdims=True)
+        va = out[:, 8:10] if out.shape[1] >= 10 else np.zeros((len(crops), 2), np.float32)
+        return [{"probs": probs[i].astype(np.float32), "valence": float(np.clip(va[i, 0], -1, 1)),
+                 "arousal": float(np.clip(va[i, 1], -1, 1))} for i in range(len(crops))]
+
+
+def describe_emotion(probs, valence: float, arousal: float) -> dict:
+    """Map smoothed model output to the Thai moods shown on screen."""
+    p = dict(zip(EMO_CLASSES, [float(v) for v in probs]))
+    hap, sad, fear, neu, sur = p["happiness"], p["sadness"], p["fear"], p["neutral"], p["surprise"]
+    neg = p["anger"] + p["disgust"] + p["contempt"]
+    if hap >= 0.5:
+        key = "very_happy" if (hap >= 0.8 or valence > 0.5) else "smile"
+        conf = hap
+    elif sad >= 0.45:
+        key = "crying" if (sad >= 0.7 and valence < -0.35) else "sad"
+        conf = sad
+    elif fear >= 0.35:
+        key, conf = "worried", fear
+    elif neg >= 0.4 or (valence < -0.25 and arousal > 0.35):
+        key, conf = "stressed", max(neg, 0.4)
+    elif sur >= 0.45:
+        key, conf = "surprised", sur
+    elif sad >= 0.2 or valence < -0.15:
+        key, conf = "gloomy", max(sad, neu * 0.5)
+    elif hap >= 0.25:
+        key, conf = "smile", hap
+    else:
+        key, conf = "neutral", neu
+    th, emoji, color = EMO_LABELS[key]
+    # 0..100 "how happy" gauge from happiness prob + valence
+    happy = int(round(100 * float(np.clip(0.55 * hap + 0.45 * (valence + 1) / 2, 0, 1))))
+    return {"key": key, "label": th, "emoji": emoji, "color": color, "conf": round(conf, 2),
+            "happy": happy, "valence": round(valence, 2), "arousal": round(arousal, 2)}

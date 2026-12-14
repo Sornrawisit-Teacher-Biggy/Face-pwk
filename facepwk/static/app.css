@@ -264,3 +264,16 @@ footer b{color:var(--o2)}
   .school .area,.clock .d{display:none} .brand h2{font-size:28px}
 }
 @media (max-width:820px){.school{display:none} .banner{padding:0 14px} .clock{display:none} .nav{overflow:auto}}
+
+/* ---- mood (v1.1) */
+.welcome .mood{display:flex;align-items:center;gap:8px;margin:5px 0 2px;padding:4px 10px 4px 6px;border-radius:999px;
+  background:color-mix(in srgb,var(--mc) 12%,#fff);border:1.5px solid color-mix(in srgb,var(--mc) 45%,#fff);font-size:13.5px;color:#334155;width:max-content;max-width:100%}
+.welcome .mood .me{font-size:22px;line-height:1;animation:moodpop .6s cubic-bezier(.2,1.6,.4,1)}
+.welcome .mood b{color:var(--mc)}
+.welcome .mood .hb{width:70px;height:6px;border-radius:9px;background:#e5e7eb;overflow:hidden}
+.welcome .mood .hb i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,#60A5FA,#FBBF24,#22C55E)}
+.welcome .mood .hp{font-size:12px;color:#64748B}
+@keyframes moodpop{0%{transform:scale(.2) rotate(-30deg)}100%{transform:scale(1) rotate(0)}}
+details.imp{border:1.5px dashed var(--line,#f3d3bf);border-radius:14px;padding:10px 14px;background:var(--o-50)}
+details.imp summary{cursor:pointer;font-weight:600}
+[data-theme=dark] .welcome .mood{color:#e2e8f0;background:color-mix(in srgb,var(--mc) 22%,#111827)}
