@@ -1,0 +1,447 @@
+"""FastAPI web server: serves the UI and the JSON/WebSocket API."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import csv
+import io
+import json
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .config import DATA_DIR, MODEL_DIR, Config
+from .db import DB
+from .drive_sync import PhotoCache, make_source, parse_person
+from .engine import SCRFD, ArcFace, FaceEngine
+from .gallery import Gallery
+from .models import missing, model_paths
+from .recognizer import CameraLoop, EventBus, Pipeline
+from .sheets import SheetLogger
+
+def _jdefault(o):
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    return str(o)
+
+
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+class EnrollEngine(FaceEngine):
+    """Accurate detector for photos + the currently selected recogniser."""
+
+    def __init__(self, det_path, rec: ArcFace):
+        self.detector = SCRFD(det_path)
+        self.recognizer = rec
+        self.det_size = 640
+        self.providers = self.detector.session.get_providers()
+
+
+class AppState:
+    def __init__(self):
+        self.cfg = Config()
+        os.makedirs(DATA_DIR, exist_ok=True)
+        self.db = DB(os.path.join(DATA_DIR, "facepwk.db"))
+        self.bus = EventBus()
+        self.cache = PhotoCache(os.path.join(DATA_DIR, "photos"))
+        self.sheet = SheetLogger(self.cfg, self.db)
+        self.sync_state = {"running": False, "phase": "idle", "done": 0, "total": 0,
+                           "message": "", "result": None, "started": None, "finished": None}
+        self.enroll_state = {"running": False}
+        miss = missing(MODEL_DIR)
+        if miss:
+            raise SystemExit("❌ ยังไม่มีไฟล์โมเดล: " + ", ".join(miss) +
+                             "\n   กรุณารัน install.bat (Windows) หรือ: python -m facepwk.models")
+        self.paths = model_paths(MODEL_DIR, self.cfg["rec_model"])
+        self.gallery = Gallery(DATA_DIR, self.paths["tag"])
+        self.pipeline = Pipeline(self.cfg, self.gallery, self.db, self.paths, DATA_DIR, self.bus,
+                                 on_entry=self.sheet.log_entry)
+        self.enroll_engine = EnrollEngine(self.paths["enroll_det"], self.pipeline.recognizer)
+        self.camera = CameraLoop(self.pipeline, self.cfg)
+        if self.cfg["camera_mode"] == "server":
+            self.camera.start()
+        threading.Thread(target=self._auto_sync_loop, daemon=True).start()
+
+    # ------------------------------------------------------------------ sync job
+    def _progress(self, **kw):
+        self.sync_state.update(kw)
+        self.bus.emit({"type": "sync", **{k: v for k, v in self.sync_state.items() if k != "result"}})
+
+    def start_sync(self, download=True) -> bool:
+        if self.sync_state["running"]:
+            return False
+        self.sync_state.update(running=True, phase="start", done=0, total=0, result=None,
+                               message="🚀 เริ่มซิงก์ข้อมูล ...", started=time.time())
+        threading.Thread(target=self._sync_job, args=(download,), daemon=True).start()
+        return True
+
+    def _sync_job(self, download):
+        res = {}
+        try:
+            if download:
+                res["drive"] = self.cache.sync(make_source(self.cfg), self._progress)
+            res["enroll"] = self.gallery.enroll_from_cache(self.enroll_engine, self.cache.items(), self._progress)
+            if self.sheet.enabled:
+                try:
+                    self.sheet.push_roster(self.gallery.persons)
+                except Exception as e:  # noqa: BLE001
+                    res["roster_error"] = str(e)
+            msg = (f"✅ ซิงก์เสร็จ · บุคลากร {len(self.gallery.persons)} คน · "
+                   f"ลายเซ็นใบหน้า {self.gallery.stats()['embeddings']} รายการ")
+            self._progress(phase="done", message=msg)
+        except Exception as e:  # noqa: BLE001
+            res["error"] = str(e)
+            self._progress(phase="error", message=f"❌ {e}")
+        finally:
+            self.sync_state.update(running=False, result=res, finished=time.time())
+            self.bus.emit({"type": "sync", "phase": self.sync_state["phase"], "running": False,
+                           "message": self.sync_state["message"], "result": res})
+
+    def _auto_sync_loop(self):
+        while True:
+            time.sleep(30)
+            m = float(self.cfg.get("auto_sync_minutes") or 0)
+            last = self.sync_state.get("finished") or 0
+            if m > 0 and time.time() - last > m * 60 and not self.sync_state["running"]:
+                self.start_sync()
+
+    def switch_model(self, rec_model: str):
+        self.paths = model_paths(MODEL_DIR, rec_model)
+        self.pipeline.set_recognizer(self.paths["rec"])
+        self.enroll_engine.recognizer = self.pipeline.recognizer
+        self.gallery.model_tag = self.paths["tag"]
+        self.gallery.load()
+        self.start_sync(download=False)
+
+    def persons_list(self) -> list[dict]:
+        today = datetime.now().strftime("%Y-%m-%d")
+        tc = {r["pid"]: r for r in self.db.counts_by_person(day=today)}
+        tot = {r["pid"]: r for r in self.db.counts_by_person()}
+        out = []
+        for pid, p in self.gallery.persons.items():
+            d = dict(p)
+            d["today"] = tc.get(pid, {}).get("n", 0)
+            d["total"] = tot.get(pid, {}).get("n", 0)
+            d["last"] = tot.get(pid, {}).get("last")
+            out.append(d)
+        return out
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Face PWK intelligent", version=__version__)
+    S = AppState()
+    app.state.S = S
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index():
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+            return fh.read()
+
+    @app.get("/faces/{fn}")
+    def faces(fn: str):
+        p = os.path.join(DATA_DIR, "faces", os.path.basename(fn))
+        if not os.path.exists(p):
+            raise HTTPException(404)
+        return FileResponse(p, headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/snapshots/{day}/{fn}")
+    def snapshots(day: str, fn: str):
+        p = os.path.join(DATA_DIR, "snapshots", os.path.basename(day), os.path.basename(fn))
+        if not os.path.exists(p):
+            raise HTTPException(404)
+        return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
+
+    # ------------------------------------------------------------------ status / config
+    @app.get("/api/status")
+    def status():
+        return {"version": __version__, "config": S.cfg.public(), "gallery": S.gallery.stats(),
+                "providers": S.pipeline.detector.session.get_providers(),
+                "model": S.paths["tag"], "sync": {k: v for k, v in S.sync_state.items()},
+                "camera": {"running": S.camera.running, "error": S.camera.error,
+                           "mode": S.cfg["camera_mode"]},
+                "sheet": S.sheet.status(), "paused": S.pipeline.paused,
+                "perf": {"fps": round(S.pipeline.fps, 1), "det_ms": round(S.pipeline.det_ms, 1),
+                         "rec_ms": round(S.pipeline.rec_ms, 1)}}
+
+    @app.post("/api/config")
+    async def set_config(req: Request):
+        body = await req.json()
+        old = dict(S.cfg)
+        for k, v in body.items():
+            if k not in S.cfg:
+                continue
+            if k == "apps_script_token" and isinstance(v, str) and v.startswith("••••"):
+                continue
+            S.cfg[k] = v
+        S.cfg.save()
+        cam_keys = ("camera_mode", "camera_source", "camera_width", "camera_height")
+        if any(old.get(k) != S.cfg.get(k) for k in cam_keys):
+            S.camera.stop()
+            if S.cfg["camera_mode"] == "server":
+                S.camera.start()
+        if old.get("rec_model") != S.cfg["rec_model"]:
+            S.switch_model(S.cfg["rec_model"])
+        return {"ok": True, "config": S.cfg.public()}
+
+    # ------------------------------------------------------------------ sync
+    @app.post("/api/sync")
+    def sync(download: bool = True):
+        if not S.start_sync(download):
+            return {"ok": False, "message": "กำลังซิงก์อยู่แล้ว"}
+        return {"ok": True}
+
+    @app.get("/api/sync")
+    def sync_state():
+        return S.sync_state
+
+    # ------------------------------------------------------------------ persons
+    @app.get("/api/persons")
+    def persons():
+        return S.persons_list()
+
+    @app.post("/api/persons/{pid}/enabled")
+    async def person_enabled(pid: str, req: Request):
+        b = await req.json()
+        S.gallery.set_enabled(pid, bool(b.get("enabled", True)))
+        return {"ok": True}
+
+    @app.post("/api/persons/{pid}/reset_camera")
+    def person_reset(pid: str):
+        S.gallery.remove_person_camera_samples(pid)
+        return {"ok": True}
+
+    @app.get("/api/persons/{pid}")
+    def person_detail(pid: str):
+        p = S.gallery.persons.get(pid)
+        if not p:
+            raise HTTPException(404)
+        photos = [{k: v for k, v in m.items() if k != "emb"} for m in S.gallery.photo_cache.values()
+                  if m["pid"] == pid]
+        return {"person": p, "photos": photos, "events": S.db.events(pid=pid, limit=200)}
+
+    @app.post("/api/enroll_camera")
+    async def enroll_camera(req: Request):
+        b = await req.json()
+        name = (b.get("name") or "").strip()
+        pid = b.get("pid")
+        if not pid and not name:
+            raise HTTPException(400, "ต้องระบุชื่อ")
+        if not pid:
+            pid = parse_person(name, [])["pid"]
+        p = S.gallery.persons.get(pid, {})
+        name = p.get("name") or name
+        dept = b.get("dept") or p.get("dept") or "ลงทะเบียนจากกล้อง"
+        if S.enroll_state.get("running"):
+            return {"ok": False, "message": "กำลังลงทะเบียนอยู่"}
+        if S.pipeline.last_frame is None or time.time() - S.pipeline.last_frame_ts > 3:
+            return {"ok": False, "message": "ยังไม่มีภาพจากกล้อง กรุณาเปิดกล้องก่อน"}
+        S.enroll_state = {"running": True, "pid": pid}
+
+        def job():
+            def prog(i, n):
+                S.bus.emit({"type": "enroll", "pid": pid, "name": name, "done": i, "total": n})
+            embs, thumb = S.pipeline.capture_samples(int(b.get("samples", 6)), progress=prog)
+            if embs:
+                S.gallery.add_camera_samples(pid, name, dept, embs, thumb)
+            S.enroll_state = {"running": False}
+            S.bus.emit({"type": "enroll", "pid": pid, "name": name, "finished": True, "added": len(embs)})
+
+        threading.Thread(target=job, daemon=True).start()
+        return {"ok": True, "pid": pid}
+
+    @app.get("/api/insights")
+    def insights():
+        persons = S.gallery.persons
+        return {
+            "similar": [{**d, "a_name": persons.get(d["a"], {}).get("name"),
+                         "b_name": persons.get(d["b"], {}).get("name")} for d in S.gallery.similar_pairs()],
+            "no_face": [{"pid": p["pid"], "name": p["name"], "files": p["no_face"]}
+                        for p in persons.values() if p.get("no_face")],
+            "outliers": [{"pid": p["pid"], "name": p["name"], "files": p["outliers"]}
+                         for p in persons.values() if p.get("outliers")],
+            "zero_face": [{"pid": p["pid"], "name": p["name"]} for p in persons.values() if not p["faces"]],
+            "stats": S.gallery.stats(),
+        }
+
+    @app.post("/api/adaptive/reset")
+    def adaptive_reset():
+        S.gallery.reset_adaptive()
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ events
+    @app.get("/api/events")
+    def events(day: str | None = None, pid: str | None = None, since: str | None = None,
+               until: str | None = None, limit: int = 500):
+        return S.db.events(day=day, pid=pid, since=since, until=until, limit=limit)
+
+    @app.delete("/api/events/{eid}")
+    def del_event(eid: int):
+        S.db.delete_event(eid)
+        return {"ok": True}
+
+    @app.post("/api/events/manual")
+    async def manual_event(req: Request):
+        b = await req.json()
+        p = S.gallery.persons.get(b.get("pid", ""))
+        if not p:
+            raise HTTPException(404, "ไม่พบบุคลากร")
+        ev = S.db.add_event(p["pid"], p["name"], p["dept"], None, None, camera="manual", manual=True)
+        ev.update(type="entry", thumb=p.get("thumb"), code=p.get("code"))
+        S.pipeline.person_seen[p["pid"]] = time.time()
+        S.bus.emit(ev)
+        S.sheet.log_entry(ev)
+        return ev
+
+    @app.get("/api/unknowns")
+    def unknowns(day: str | None = None):
+        return S.db.unknowns(day=day)
+
+    @app.get("/api/dashboard")
+    def dashboard(day: str | None = None):
+        day = day or datetime.now().strftime("%Y-%m-%d")
+        d = S.db.dashboard(day)
+        thumbs = {pid: p.get("thumb") for pid, p in S.gallery.persons.items()}
+        for r in d["people_today"] + d["month_top"]:
+            r["thumb"] = thumbs.get(r["pid"])
+        d["staff_total"] = len(S.gallery.persons)
+        return d
+
+    @app.get("/api/export.csv")
+    def export_csv(since: str | None = None, until: str | None = None, summary: bool = False):
+        buf = io.StringIO()
+        buf.write("﻿")
+        w = csv.writer(buf)
+        if summary:
+            w.writerow(["ชื่อ-สกุล", "กลุ่มสาระ/ฝ่าย", "จำนวนครั้งที่เข้า", "ครั้งแรก", "ครั้งล่าสุด"])
+            for r in S.db.counts_by_person(since=since, until=until):
+                w.writerow([r["name"], r["dept"], r["n"],
+                            datetime.fromtimestamp(r["first"]).strftime("%Y-%m-%d %H:%M:%S"),
+                            datetime.fromtimestamp(r["last"]).strftime("%Y-%m-%d %H:%M:%S")])
+        else:
+            w.writerow(["ลำดับ", "วันที่", "เวลา", "ชื่อ-สกุล", "กลุ่มสาระ/ฝ่าย", "ครั้งที่ (วันนี้)",
+                        "ครั้งที่ (สะสม)", "ความมั่นใจ", "บันทึกโดย"])
+            for r in reversed(S.db.events(since=since, until=until, limit=100000)):
+                dt = datetime.fromtimestamp(r["ts"])
+                w.writerow([r["id"], dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M:%S"), r["name"], r["dept"],
+                            r["count_today"], r["count_total"],
+                            f"{r['score'] * 100:.0f}%" if r["score"] else "-",
+                            "ผู้ดูแล" if r["manual"] else "กล้อง AI"])
+        fn = f"facepwk_{since or 'all'}_{until or 'now'}{'_summary' if summary else ''}.csv"
+        return Response(buf.getvalue().encode("utf-8"), media_type="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename={fn}"})
+
+    # ------------------------------------------------------------------ sheet / camera
+    @app.post("/api/sheet/test")
+    def sheet_test():
+        try:
+            return {"ok": True, "result": S.sheet.test()}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "message": str(e)}
+
+    @app.post("/api/sheet/roster")
+    def sheet_roster():
+        try:
+            S.sheet.push_roster(S.gallery.persons)
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "message": str(e)}
+
+    @app.post("/api/pause")
+    async def pause(req: Request):
+        b = await req.json()
+        S.pipeline.paused = bool(b.get("paused"))
+        return {"ok": True, "paused": S.pipeline.paused}
+
+    @app.get("/api/cameras")
+    def cameras():
+        found = []
+        for i in range(5):
+            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(i)
+            if cap.isOpened():
+                ok, _ = cap.read()
+                if ok:
+                    found.append(i)
+            cap.release()
+        return {"cameras": found}
+
+    @app.post("/api/identify")
+    async def identify(req: Request):
+        """Upload a photo and see who it is (handy for testing)."""
+        data = await req.body()
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(400, "ไฟล์รูปไม่ถูกต้อง")
+        faces = S.enroll_engine.detect(img, 640, 0.5)
+        S.enroll_engine.embed(img, faces)
+        out = []
+        for f in faces:
+            m = S.gallery.match(f.embedding, topk=3)
+            out.append({"bbox": [float(v) for v in f.bbox],
+                        "matches": [{"pid": pid, "name": S.gallery.persons.get(pid, {}).get("name"),
+                                     "thumb": S.gallery.persons.get(pid, {}).get("thumb"),
+                                     "score": round(s, 3)} for pid, s in m]})
+        return {"w": img.shape[1], "h": img.shape[0], "faces": out,
+                "threshold": S.cfg["match_threshold"]}
+
+    # ------------------------------------------------------------------ websocket
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        await sock.accept()
+        q = S.bus.subscribe()
+        alive = True
+
+        async def sender():
+            last_seq = 0
+            while alive:
+                sent = False
+                try:
+                    while True:
+                        ev = q.get_nowait()
+                        await sock.send_text(json.dumps({"type": "event", "event": ev}, ensure_ascii=False, default=_jdefault))
+                        sent = True
+                except queue.Empty:
+                    pass
+                if S.cfg["camera_mode"] == "server" and S.camera.latest and S.camera.latest[0] != last_seq:
+                    seq, jpg, res = S.camera.latest
+                    last_seq = seq
+                    await sock.send_text(json.dumps({"type": "frame", "img": base64.b64encode(jpg).decode(),
+                                                     "res": res}, ensure_ascii=False, default=_jdefault))
+                    sent = True
+                elif S.cfg["camera_mode"] == "server" and S.camera.error:
+                    await sock.send_text(json.dumps({"type": "camera_error", "message": S.camera.error},
+                                                    ensure_ascii=False, default=_jdefault))
+                    await asyncio.sleep(1)
+                await asyncio.sleep(0.01 if sent else 0.02)
+
+        task = asyncio.create_task(sender())
+        try:
+            while True:
+                msg = await sock.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("bytes") and S.cfg["camera_mode"] == "browser":
+                    img = cv2.imdecode(np.frombuffer(msg["bytes"], np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        res = await asyncio.to_thread(S.pipeline.process, img)
+                        await sock.send_text(json.dumps({"type": "result", "res": res}, ensure_ascii=False, default=_jdefault))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            alive = False
+            task.cancel()
+            S.bus.unsubscribe(q)
+
+    return app

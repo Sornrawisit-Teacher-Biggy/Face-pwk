@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Face PWK intelligent · โรงเรียนประสาทวิทยาคาร</title>
+<link rel="icon" href="/static/logo.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="prasat" viewBox="0 0 400 220">
+      <path fill="#7a2a07" d="M200 0l8 22 6 2-2 10 8 4-3 12 10 5-4 14 12 6-5 16 14 6-5 18h16v12h-10v22h20v12h-14v24h28v13H59v-13h28v-24H73v-12h20v-22H83v-12h16l-5-18 14-6-5-16 12-6-4-14 10-5-3-12 8-4-2-10 6-2zM186 140v40h28v-40c0-10-28-10-28 0zM20 220v-40h30v-24l14-8v-14l10-6v-10l8-4 8 4v10l10 6v14l14 8v64zm360 0v-40h-30v-24l-14-8v-14l-10-6v-10l-8-4-8 4v10l-10 6v14l-14 8v64z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="banner">
+  <svg class="temple"><use href="#prasat"/></svg>
+  <svg class="temple2"><use href="#prasat"/></svg>
+  <img class="logo" src="/static/logo.png" alt="ตราโรงเรียนประสาทวิทยาคาร">
+  <div class="school">
+    <h1>โรงเรียนประสาทวิทยาคาร</h1>
+    <div class="en">PRASATWITTAYAKARN SCHOOL</div>
+    <div class="area">สำนักงานเขตพื้นที่การศึกษามัธยมศึกษาสุรินทร์</div>
+  </div>
+  <div class="brand">
+    <div class="pill">🤖 AI Face Recognition · <span id="roomName">กลุ่มงานบริหารทั่วไป</span></div>
+    <h2>Face PWK <span class="ai">intelligent</span></h2>
+    <div class="by">ระบบจดจำใบหน้าบุคลากรอัจฉริยะ · by <b>BiGgy TeaCher</b> ✨</div>
+  </div>
+  <div class="clock">
+    <div><div class="t" id="clockT">--:--:--</div><div class="d" id="clockD"></div></div>
+    <img class="emblem" src="/static/emblem.png" alt="">
+  </div>
+</header>
+
+<nav class="nav">
+  <button class="tab on" data-page="live">🎥 สแกนสด</button>
+  <button class="tab" data-page="dash">📊 แดชบอร์ด</button>
+  <button class="tab" data-page="people">👥 บุคลากร</button>
+  <button class="tab" data-page="history">📜 ประวัติการเข้า</button>
+  <button class="tab" data-page="insight">🧠 ข้อมูลเชิงลึก</button>
+  <button class="tab" data-page="settings">⚙️ ตั้งค่า</button>
+  <div class="sp"></div>
+  <span class="chip" id="chipCam"><i class="dot"></i>กล้อง</span>
+  <span class="chip" id="chipAI"><i class="dot"></i>AI</span>
+  <span class="chip" id="chipSheet"><i class="dot"></i>Sheet</span>
+  <button class="icon-btn" id="btnTheme" title="สลับโหมดมืด/สว่าง">🌙</button>
+  <button class="icon-btn" id="btnKiosk" title="โหมดหน้าจอเต็ม (Kiosk)">🖥️</button>
+</nav>
+
+<main>
+  <!-- ============================================================ LIVE -->
+  <section class="page" id="page-live">
+    <div class="live">
+      <div>
+        <div class="stage" id="stage">
+          <video id="video" autoplay playsinline muted></video>
+          <canvas id="canvas"></canvas>
+          <div class="hud">
+            <span class="h"><i class="rec-dot"></i> LIVE</span>
+            <span class="h" id="hudRoom">📍 ห้องกลุ่มงานบริหารทั่วไป</span>
+            <span class="h" id="hudFaces">👤 0 ใบหน้า</span>
+          </div>
+          <div class="hud hud-r"><span class="h" id="hudFps">⚡ -- fps</span></div>
+          <div class="placeholder" id="placeholder">
+            <div class="big">📷</div>
+            <div style="font-size:20px;font-weight:600">กำลังเชื่อมต่อกล้อง ...</div>
+            <div class="small" id="placeholderMsg">ถ้ากล้องไม่ขึ้น ไปที่ ⚙️ ตั้งค่า → กล้อง</div>
+          </div>
+          <div class="welcome" id="welcome"></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="btnPause">⏸️ หยุดชั่วคราว</button>
+          <button class="btn" id="btnEnrollLive">➕ ลงทะเบียนใบหน้าจากกล้อง</button>
+          <button class="btn ghost" id="btnManual">✋ บันทึกเข้าด้วยตนเอง</button>
+          <span class="sp" style="flex:1"></span>
+          <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยันตัวตน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล</span>
+        </div>
+      </div>
+      <div class="side">
+        <div class="kpis">
+          <div class="kpi k1"><div class="e">🚪</div><div class="v" id="kEntries">0</div><div class="l">ครั้งที่เข้าห้องวันนี้</div></div>
+          <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="kUnique">0</div><div class="l">บุคลากร (ไม่ซ้ำ)</div></div>
+        </div>
+        <div class="card" style="flex:1">
+          <h3>🔔 เข้าห้องล่าสุด <span class="sub" id="feedSub">วันนี้</span></h3>
+          <div class="feed" id="feed"><div class="empty"><div class="e">🌤️</div>ยังไม่มีใครเข้าห้องวันนี้</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ DASHBOARD -->
+  <section class="page hidden" id="page-dash">
+    <div class="toolbar">
+      <h2 style="margin:0">📊 แดชบอร์ดสรุปการเข้าห้อง</h2>
+      <span style="flex:1"></span>
+      <button class="btn sm ghost" id="dPrev">◀</button>
+      <input type="date" id="dDay">
+      <button class="btn sm ghost" id="dNext">▶</button>
+      <button class="btn sm" id="dToday">📅 วันนี้</button>
+    </div>
+    <div class="kpi-row">
+      <div class="kpi k1"><div class="e">🚪</div><div class="v" id="dEntries">0</div><div class="l">จำนวนครั้งที่เข้า</div></div>
+      <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="dUnique">0</div><div class="l">บุคลากรที่เข้า (คน)</div></div>
+      <div class="kpi k3"><div class="e">📈</div><div class="v" id="dRate">0%</div><div class="l">ของบุคลากรทั้งหมด</div></div>
+      <div class="kpi k5"><div class="e">⏰</div><div class="v" id="dPeak">-</div><div class="l">ช่วงเวลาที่คนเข้ามากที่สุด</div></div>
+      <div class="kpi k4"><div class="e">🥇</div><div class="v" id="dFirst" style="font-size:20px;line-height:1.2">-</div><div class="l">คนแรกของวัน</div></div>
+      <div class="kpi k6"><div class="e">❓</div><div class="v" id="dUnknown">0</div><div class="l">ใบหน้าที่ไม่รู้จัก</div></div>
+    </div>
+    <div class="dash">
+      <div class="grid">
+        <div class="card"><h3>⏱️ จำนวนการเข้าห้องรายชั่วโมง <span class="sub" id="dDayLabel"></span></h3><div class="bars" id="hourBars"></div></div>
+        <div class="card"><h3>🗓️ 7 วันย้อนหลัง</h3><div class="bars" id="weekBars" style="height:160px"></div></div>
+        <div class="card"><h3>📋 รายชื่อผู้เข้าห้องวันนี้ <span class="sub" id="todayCount"></span></h3>
+          <div class="tbl-wrap"><table class="t" id="todayTable"></table></div></div>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="card"><h3>🏆 ขาประจำประจำเดือน</h3><div class="lb" id="leader"></div></div>
+        <div class="card"><h3>🏫 แยกตามกลุ่มสาระ/ฝ่าย</h3><div id="deptBars"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ PEOPLE -->
+  <section class="page hidden" id="page-people">
+    <div class="toolbar">
+      <h2 style="margin:0">👥 บุคลากร <span class="badge" id="pCount">0</span></h2>
+      <input type="search" id="pSearch" placeholder="🔍 ค้นหาชื่อ ..." style="width:260px">
+      <span style="flex:1"></span>
+      <div class="seg" id="pSort">
+        <button data-s="dept" class="on">🏫 ตามฝ่าย</button><button data-s="today">🔥 วันนี้</button><button data-s="total">🏆 สะสม</button><button data-s="name">🔤 ชื่อ</button>
+      </div>
+      <button class="btn" id="btnNewPerson">➕ เพิ่มบุคคลใหม่</button>
+      <button class="btn pri" id="btnSync2">🔄 ซิงก์จาก Drive</button>
+    </div>
+    <div class="chips" id="pDepts" style="margin-bottom:14px"></div>
+    <div class="people" id="people"></div>
+  </section>
+
+  <!-- ============================================================ HISTORY -->
+  <section class="page hidden" id="page-history">
+    <div class="toolbar">
+      <h2 style="margin:0">📜 ประวัติการเข้าห้อง</h2>
+      <span style="flex:1"></span>
+      <label class="small">ตั้งแต่</label><input type="date" id="hFrom">
+      <label class="small">ถึง</label><input type="date" id="hTo">
+      <select id="hPerson"><option value="">👥 ทุกคน</option></select>
+      <button class="btn" id="hLoad">🔎 แสดง</button>
+      <button class="btn" id="hCsv">⬇️ CSV รายละเอียด</button>
+      <button class="btn" id="hCsvSum">⬇️ CSV สรุปรายคน</button>
+      <button class="btn ghost" id="hPrint">🖨️ พิมพ์</button>
+    </div>
+    <div class="grid" style="grid-template-columns:2fr 1fr">
+      <div class="card"><h3>🚪 รายการ <span class="sub" id="hCount"></span></h3><div class="tbl-wrap"><table class="t" id="hTable"></table></div></div>
+      <div class="card"><h3>❓ ใบหน้าที่ไม่รู้จัก</h3><div class="photo-grid" id="unkGrid"></div></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ INSIGHT -->
+  <section class="page hidden" id="page-insight">
+    <div class="grid" style="grid-template-columns:1fr 1fr">
+      <div class="card">
+        <h3>🧪 ทดสอบจดจำใบหน้าจากรูปภาพ</h3>
+        <div class="drop" id="drop">📤 ลากรูปมาวาง หรือคลิกเพื่อเลือกรูป<br><span class="small muted">ระบบจะบอกว่าเป็นใครพร้อมคะแนนความมั่นใจ</span></div>
+        <input type="file" id="dropFile" accept="image/*" class="hidden">
+        <div id="idResult" style="margin-top:14px"></div>
+      </div>
+      <div class="card">
+        <h3>🩺 ตรวจสุขภาพฐานข้อมูลใบหน้า <span class="sub"><button class="btn sm" id="insReload">🔄</button></span></h3>
+        <div id="insight"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ SETTINGS -->
+  <section class="page hidden" id="page-settings">
+    <div class="set-grid">
+      <div class="card">
+        <h3>☁️ แหล่งรูปภาพบุคลากร (Google Drive)</h3>
+        <div class="field"><label>วิธีดึงรูป</label>
+          <div class="seg" id="sDriveMode">
+            <button data-v="public">🔗 ลิงก์สาธารณะ</button>
+            <button data-v="apps_script">⚡ Apps Script (แนะนำ)</button>
+            <button data-v="local">💻 โฟลเดอร์ในเครื่อง</button>
+          </div>
+        </div>
+        <div class="field" data-mode="public apps_script"><label>ลิงก์โฟลเดอร์ Google Drive</label><input type="text" data-k="drive_folder"></div>
+        <div class="field" data-mode="apps_script"><label>Apps Script Web App URL</label><input type="text" data-k="apps_script_url" placeholder="https://script.google.com/macros/s/..../exec">
+          <span class="hint">ดูวิธีติดตั้งใน <code>apps_script/README.md</code> — ใช้บันทึกลง Google Sheet ด้วย</span></div>
+        <div class="field" data-mode="apps_script"><label>รหัสลับ (TOKEN)</label><input type="password" data-k="apps_script_token"></div>
+        <div class="field" data-mode="local"><label>โฟลเดอร์ในเครื่อง</label><input type="text" data-k="local_folder" placeholder="G:\My Drive\บุคลากร รร.ประสาทวิทฯ ปี69">
+          <span class="hint">ใช้คู่กับ Google Drive for Desktop</span></div>
+        <div class="field"><label>ซิงก์อัตโนมัติทุก (นาที, 0 = ปิด)</label><input type="number" min="0" data-k="auto_sync_minutes" style="width:120px"></div>
+        <div class="row"><button class="btn pri" id="btnSync">🔄 ซิงก์และวิเคราะห์ใบหน้า</button>
+          <button class="btn ghost" id="btnReenroll">🧠 วิเคราะห์ใหม่ (ไม่ดาวน์โหลด)</button></div>
+        <div style="margin-top:14px"><div class="progress"><i id="syncBar"></i></div>
+          <div class="small muted" id="syncMsg" style="margin-top:6px">พร้อม</div></div>
+      </div>
+
+      <div class="card">
+        <h3>📷 กล้อง</h3>
+        <div class="field"><label>ใช้กล้องแบบ</label>
+          <div class="seg" id="sCamMode">
+            <button data-v="server">🖥️ กล้องที่ต่อกับเครื่องนี้ / IP Camera</button>
+            <button data-v="browser">🌐 กล้องผ่านเบราว์เซอร์</button>
+          </div></div>
+        <div class="field" data-cam="server"><label>หมายเลขกล้อง หรือ URL (rtsp://...)</label>
+          <div class="row"><input type="text" data-k="camera_source" style="flex:1"><button class="btn sm" id="btnScanCam">🔍 ค้นหากล้อง</button></div>
+          <span class="hint">USB webcam ใช้ 0, 1, 2 · กล้องวงจรปิดใช้ rtsp://user:pass@ip:554/...</span></div>
+        <div class="row" data-cam="server">
+          <div class="field" style="flex:1"><label>ความกว้าง</label><input type="number" data-k="camera_width"></div>
+          <div class="field" style="flex:1"><label>ความสูง</label><input type="number" data-k="camera_height"></div>
+        </div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="mirror"><i></i></span> กลับภาพซ้าย-ขวาแบบกระจก</label></div>
+        <div class="field"><label>ชื่อห้อง/จุดติดตั้ง</label><input type="text" data-k="room_name"></div>
+      </div>
+
+      <div class="card">
+        <h3>🧠 ความฉลาดของ AI</h3>
+        <div class="field"><label>โมเดลจดจำใบหน้า</label>
+          <div class="seg" id="sModel"><button data-v="accurate">🎯 แม่นยำสูง (ArcFace R50)</button><button data-v="fast">⚡ เร็ว (MobileFaceNet)</button></div>
+          <span class="hint">เปลี่ยนโมเดลแล้วระบบจะวิเคราะห์รูปใหม่อัตโนมัติ</span></div>
+        <div class="field"><label>เกณฑ์ยืนยันตัวตน: <b id="v_match_threshold"></b></label><input type="range" min="0.25" max="0.7" step="0.01" data-k="match_threshold">
+          <span class="hint">สูง = เข้มงวด (ผิดคนน้อยลง) · ต่ำ = จำง่ายขึ้น</span></div>
+        <div class="field"><label>จำนวนเฟรมที่ต้องตรงกันก่อนยืนยัน: <b id="v_confirm_votes"></b></label><input type="range" min="1" max="7" step="1" data-k="confirm_votes"></div>
+        <div class="field"><label>นับเป็น "เข้าครั้งใหม่" เมื่อหายจากกล้องเกิน: <b id="v_entry_gap_seconds"></b> วินาที</label><input type="range" min="10" max="1800" step="10" data-k="entry_gap_seconds"></div>
+        <div class="field"><label>ขนาดใบหน้าขั้นต่ำ: <b id="v_min_face"></b> px</label><input type="range" min="30" max="160" step="2" data-k="min_face"></div>
+        <div class="field"><label>ความละเอียดการตรวจจับ</label>
+          <div class="seg" id="sDet"><button data-v="320">320 เร็วมาก</button><button data-v="480">480 สมดุล</button><button data-v="640">640 ไกลขึ้น</button></div></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="adaptive_learning"><i></i></span> 🌱 เรียนรู้เพิ่มเองจากกล้อง (ปรับตามแสงในห้อง)</label></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="save_unknowns"><i></i></span> 📸 เก็บภาพใบหน้าที่ไม่รู้จัก</label></div>
+        <button class="btn sm ghost" id="btnResetAdaptive">♻️ ล้างข้อมูลที่เรียนรู้เพิ่ม</button>
+      </div>
+
+      <div class="card">
+        <h3>📗 Google Sheet</h3>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="sheet_logging"><i></i></span> บันทึกการเข้าห้องลง Google Sheet</label>
+          <span class="hint">ต้องตั้งค่า Apps Script URL ก่อน (ด้านซ้าย) · ถ้าเน็ตหลุด ระบบเก็บคิวไว้ส่งซ้ำอัตโนมัติ</span></div>
+        <div class="field"><label>ลิงก์ Google Sheet</label><input type="text" data-k="sheet_url"></div>
+        <div class="row"><button class="btn" id="btnSheetTest">🧪 ทดสอบการเชื่อมต่อ</button><button class="btn" id="btnRoster">📤 ส่งรายชื่อบุคลากร</button>
+          <a class="btn ghost" id="lnkSheet" target="_blank">📗 เปิดชีต</a></div>
+        <div class="small muted" id="sheetStatus" style="margin-top:10px"></div>
+        <h3 style="margin-top:20px">🎨 ลูกเล่น</h3>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="voice"><i></i></span> 🗣️ พูดทักทายด้วยเสียง</label></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="sound"><i></i></span> 🔔 เสียงแจ้งเตือน</label></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="confetti"><i></i></span> 🎉 พลุฉลองคนแรกของวัน</label></div>
+        <div class="row"><button class="btn sm" id="btnTestWelcome">🎬 ทดลองป๊อปอัพต้อนรับ</button></div>
+      </div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn pri" id="btnSave">💾 บันทึกการตั้งค่า</button></div>
+  </section>
+</main>
+<footer>😊 <b>Face PWK intelligent</b> v<span id="ver"></span> · พัฒนาโดย <b>BiGgy TeaCher</b> · โรงเรียนประสาทวิทยาคาร สพม.สุรินทร์ · ประมวลผลในเครื่องนี้ 100% 🔒</footer>
+<div id="toasts"></div>
+<canvas id="confetti"></canvas>
+<script src="/static/app.js"></script>
+</body>
+</html>
