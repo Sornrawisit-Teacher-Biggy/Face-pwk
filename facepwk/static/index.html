@@ -121,6 +121,7 @@
       <div class="grid" style="align-content:start">
         <div class="card"><h3>🏆 ขาประจำประจำเดือน</h3><div class="lb" id="leader"></div></div>
         <div class="card"><h3>🏫 แยกตามกลุ่มสาระ/ฝ่าย</h3><div id="deptBars"></div></div>
+        <div class="card"><h3>😊 อารมณ์ขณะเข้าห้องวันนี้ <span class="sub" id="happyAvg"></span></h3><div id="moodBars"></div></div>
       </div>
     </div>
   </section>
@@ -135,7 +136,8 @@
         <button data-s="dept" class="on">🏫 ตามฝ่าย</button><button data-s="today">🔥 วันนี้</button><button data-s="total">🏆 สะสม</button><button data-s="name">🔤 ชื่อ</button>
       </div>
       <button class="btn" id="btnNewPerson">➕ เพิ่มบุคคลใหม่</button>
-      <button class="btn pri" id="btnSync2">🔄 ซิงก์จาก Drive</button>
+      <button class="btn" id="btnUpload2">📤 เพิ่มรูปบุคลากร</button>
+      <button class="btn pri" id="btnSync2">🔄 สแกนรูปใหม่</button>
     </div>
     <div class="chips" id="pDepts" style="margin-bottom:14px"></div>
     <div class="people" id="people"></div>
@@ -180,25 +182,30 @@
   <section class="page hidden" id="page-settings">
     <div class="set-grid">
       <div class="card">
-        <h3>☁️ แหล่งรูปภาพบุคลากร (Google Drive)</h3>
-        <div class="field"><label>วิธีดึงรูป</label>
-          <div class="seg" id="sDriveMode">
-            <button data-v="public">🔗 ลิงก์สาธารณะ</button>
-            <button data-v="apps_script">⚡ Apps Script (แนะนำ)</button>
-            <button data-v="local">💻 โฟลเดอร์ในเครื่อง</button>
-          </div>
-        </div>
-        <div class="field" data-mode="public apps_script"><label>ลิงก์โฟลเดอร์ Google Drive</label><input type="text" data-k="drive_folder"></div>
-        <div class="field" data-mode="apps_script"><label>Apps Script Web App URL</label><input type="text" data-k="apps_script_url" placeholder="https://script.google.com/macros/s/..../exec">
-          <span class="hint">ดูวิธีติดตั้งใน <code>apps_script/README.md</code> — ใช้บันทึกลง Google Sheet ด้วย</span></div>
-        <div class="field" data-mode="apps_script"><label>รหัสลับ (TOKEN)</label><input type="password" data-k="apps_script_token"></div>
-        <div class="field" data-mode="local"><label>โฟลเดอร์ในเครื่อง</label><input type="text" data-k="local_folder" placeholder="G:\My Drive\บุคลากร รร.ประสาทวิทฯ ปี69">
-          <span class="hint">ใช้คู่กับ Google Drive for Desktop</span></div>
-        <div class="field"><label>ซิงก์อัตโนมัติทุก (นาที, 0 = ปิด)</label><input type="number" min="0" data-k="auto_sync_minutes" style="width:120px"></div>
-        <div class="row"><button class="btn pri" id="btnSync">🔄 ซิงก์และวิเคราะห์ใบหน้า</button>
-          <button class="btn ghost" id="btnReenroll">🧠 วิเคราะห์ใหม่ (ไม่ดาวน์โหลด)</button></div>
+        <h3>💻 โฟลเดอร์รูปต้นฉบับบุคลากร (ในเครื่อง)</h3>
+        <p class="small muted" style="margin-top:0">ระบบอ่านรูปจากโฟลเดอร์นี้โดยตรง ไม่ต้องดาวน์โหลดจาก Google Drive ทุกครั้ง ·
+          วิเคราะห์เฉพาะรูปที่เพิ่ม/เปลี่ยน รูปเดิมใช้ผลที่คำนวณไว้แล้ว ⚡</p>
+        <div class="field"><label>ตำแหน่งโฟลเดอร์ (เว้นว่าง = ค่ามาตรฐาน)</label>
+          <input type="text" data-k="local_folder" placeholder="ค่ามาตรฐาน: โฟลเดอร์ staff_photos ในโปรแกรม">
+          <span class="hint">ใช้อยู่: <code id="photoDir">-</code></span></div>
+        <div class="field"><label>สแกนหารูปใหม่อัตโนมัติทุก (นาที, 0 = ปิด)</label><input type="number" min="0" data-k="auto_scan_minutes" style="width:120px"></div>
+        <div class="row"><button class="btn pri" id="btnSync">🔄 สแกนโฟลเดอร์และวิเคราะห์</button>
+          <button class="btn" id="btnOpenFolder">📂 เปิดโฟลเดอร์</button>
+          <button class="btn" id="btnUpload">📤 เพิ่มรูปบุคลากร</button></div>
         <div style="margin-top:14px"><div class="progress"><i id="syncBar"></i></div>
           <div class="small muted" id="syncMsg" style="margin-top:6px">พร้อม</div></div>
+        <details class="imp" style="margin-top:16px">
+          <summary>☁️ นำเข้ารูปจาก Google Drive (ทำครั้งแรก หรือเมื่อมีรูปใหม่บน Drive)</summary>
+          <p class="small muted">ดึงเฉพาะรูปที่ยังไม่มีในเครื่องมาเก็บในโฟลเดอร์ด้านบน (แยกโฟลเดอร์ตามกลุ่มสาระเหมือนบน Drive) รูปที่นำเข้าแล้วจะไม่ดาวน์โหลดซ้ำ</p>
+          <div class="field"><label>วิธีเชื่อมต่อ</label>
+            <div class="seg" id="sImportMode">
+              <button data-v="public">🔗 ลิงก์สาธารณะ</button>
+              <button data-v="apps_script">⚡ Apps Script</button>
+            </div></div>
+          <div class="field"><label>ลิงก์โฟลเดอร์ Google Drive</label><input type="text" data-k="drive_folder"></div>
+          <div class="field" data-mode="apps_script"><span class="hint">⚡ ใช้ Apps Script URL และ TOKEN ในการ์ด 📗 Google Sheet · เหมาะกับโฟลเดอร์ที่ไม่ได้แชร์สาธารณะ</span></div>
+          <button class="btn" id="btnImport">☁️⬇️ นำเข้าจาก Google Drive</button>
+        </details>
       </div>
 
       <div class="card">
@@ -233,13 +240,18 @@
           <div class="seg" id="sDet"><button data-v="320">320 เร็วมาก</button><button data-v="480">480 สมดุล</button><button data-v="640">640 ไกลขึ้น</button></div></div>
         <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="adaptive_learning"><i></i></span> 🌱 เรียนรู้เพิ่มเองจากกล้อง (ปรับตามแสงในห้อง)</label></div>
         <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="save_unknowns"><i></i></span> 📸 เก็บภาพใบหน้าที่ไม่รู้จัก</label></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="emotion"><i></i></span> 😊 วิเคราะห์อารมณ์ขณะยืนยันตัวตน (ยิ้ม · เสียใจ · กังวล · เครียด ...)</label>
+          <span class="hint" id="emoHint"></span></div>
         <button class="btn sm ghost" id="btnResetAdaptive">♻️ ล้างข้อมูลที่เรียนรู้เพิ่ม</button>
       </div>
 
       <div class="card">
         <h3>📗 Google Sheet</h3>
         <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="sheet_logging"><i></i></span> บันทึกการเข้าห้องลง Google Sheet</label>
-          <span class="hint">ต้องตั้งค่า Apps Script URL ก่อน (ด้านซ้าย) · ถ้าเน็ตหลุด ระบบเก็บคิวไว้ส่งซ้ำอัตโนมัติ</span></div>
+          <span class="hint">ถ้าเน็ตหลุด ระบบเก็บคิวไว้ส่งซ้ำอัตโนมัติ</span></div>
+        <div class="field"><label>Apps Script Web App URL</label><input type="text" data-k="apps_script_url" placeholder="https://script.google.com/macros/s/..../exec">
+          <span class="hint">ดูวิธีติดตั้งใน <code>apps_script/README.md</code></span></div>
+        <div class="field"><label>รหัสลับ (TOKEN)</label><input type="password" data-k="apps_script_token"></div>
         <div class="field"><label>ลิงก์ Google Sheet</label><input type="text" data-k="sheet_url"></div>
         <div class="row"><button class="btn" id="btnSheetTest">🧪 ทดสอบการเชื่อมต่อ</button><button class="btn" id="btnRoster">📤 ส่งรายชื่อบุคลากร</button>
           <a class="btn ghost" id="lnkSheet" target="_blank">📗 เปิดชีต</a></div>

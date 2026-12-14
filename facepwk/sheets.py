@@ -30,7 +30,7 @@ class SheetLogger:
             "name": ev.get("name"), "dept": ev.get("dept"), "code": ev.get("code") or "",
             "count_today": ev.get("count_today"), "count_total": ev.get("count_total"),
             "score": ev.get("score"), "room": self.cfg.get("room_name"),
-            "manual": bool(ev.get("manual")),
+            "manual": bool(ev.get("manual")), "emotion": ev.get("emotion") or "",
         })
         self._wake.set()
 

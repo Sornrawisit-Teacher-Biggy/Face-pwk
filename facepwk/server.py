@@ -8,6 +8,8 @@ import io
 import json
 import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -21,10 +23,11 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import DATA_DIR, MODEL_DIR, Config
 from .db import DB
-from .drive_sync import PhotoCache, make_source, parse_person
+from .drive_sync import (IMAGE_EXT, PhotoCache, ensure_photo_dir, has_photos, import_to_local,
+                         make_drive_source, migrate_cache, parse_person, safe_name, scan_local)
 from .engine import SCRFD, ArcFace, FaceEngine
 from .gallery import Gallery
-from .models import missing, model_paths
+from .models import download_emotion, missing, model_paths
 from .recognizer import CameraLoop, EventBus, Pipeline
 from .sheets import SheetLogger
 
@@ -72,7 +75,16 @@ class AppState:
         self.camera = CameraLoop(self.pipeline, self.cfg)
         if self.cfg["camera_mode"] == "server":
             self.camera.start()
-        threading.Thread(target=self._auto_sync_loop, daemon=True).start()
+        ensure_photo_dir(self.cfg.photo_dir)
+        self._scan_sig = None
+        self._rescan = False
+        threading.Thread(target=self._auto_scan_loop, daemon=True).start()
+        if self.pipeline.emotion_net is None:
+            threading.Thread(target=self._fetch_emotion_model, daemon=True).start()
+
+    def _fetch_emotion_model(self):
+        if download_emotion(MODEL_DIR):
+            self.pipeline.load_emotion(self.paths["emotion"])
 
     # ------------------------------------------------------------------ sync job
     def _progress(self, **kw):
@@ -81,25 +93,42 @@ class AppState:
 
     def start_sync(self, download=True) -> bool:
         if self.sync_state["running"]:
+            if not download:
+                self._rescan = True     # e.g. a photo uploaded mid-scan: scan again afterwards
             return False
         self.sync_state.update(running=True, phase="start", done=0, total=0, result=None,
-                               message="🚀 เริ่มซิงก์ข้อมูล ...", started=time.time())
+                               message="🚀 เริ่มตรวจรูปบุคลากร ...", started=time.time())
         threading.Thread(target=self._sync_job, args=(download,), daemon=True).start()
         return True
 
     def _sync_job(self, download):
+        """download=True: first import new/changed photos from Google Drive into the local folder.
+        Then always: scan the local folder and analyse only new/changed photos."""
         res = {}
+        root = self.cfg.photo_dir
         try:
+            ensure_photo_dir(root)
+            if not has_photos(root) and self.cache.items():       # upgrade from v1.0
+                self._progress(phase="list", message="📦 ย้ายรูปที่เคยดาวน์โหลดไว้เข้าโฟลเดอร์ในเครื่อง ...")
+                self.gallery.rekey(migrate_cache(self.cache, root))
             if download:
-                res["drive"] = self.cache.sync(make_source(self.cfg), self._progress)
-            res["enroll"] = self.gallery.enroll_from_cache(self.enroll_engine, self.cache.items(), self._progress)
-            if self.sheet.enabled:
+                imp = import_to_local(make_drive_source(self.cfg), root, self._progress, old_cache=self.cache)
+                self.gallery.rekey(imp.pop("moved", {}))
+                res["import"] = imp
+            self._progress(phase="list", message="📂 กำลังสแกนโฟลเดอร์รูปในเครื่อง ...")
+            items = scan_local(root)
+            self._scan_sig = self._signature(items)
+            en = res["enroll"] = self.gallery.enroll_from_cache(self.enroll_engine, items, self._progress)
+            if self.sheet.enabled and (en.get("changed") or download):
                 try:
                     self.sheet.push_roster(self.gallery.persons)
-                except Exception as e:  # noqa: BLE001
-                    res["roster_error"] = str(e)
-            msg = (f"✅ ซิงก์เสร็จ · บุคลากร {len(self.gallery.persons)} คน · "
-                   f"ลายเซ็นใบหน้า {self.gallery.stats()['embeddings']} รายการ")
+                except Exception as ex:  # noqa: BLE001
+                    res["roster_error"] = str(ex)
+            extra = ""
+            if "import" in res:
+                extra = f" · นำเข้าจาก Drive ใหม่ {res['import']['imported']} รูป"
+            msg = (f"✅ เสร็จ · รูป {len(items)} · วิเคราะห์ใหม่ {en['processed']} · "
+                   f"ใช้ผลเดิม {len(items) - en['processed']}{extra} · บุคลากร {len(self.gallery.persons)} คน")
             self._progress(phase="done", message=msg)
         except Exception as e:  # noqa: BLE001
             res["error"] = str(e)
@@ -108,14 +137,32 @@ class AppState:
             self.sync_state.update(running=False, result=res, finished=time.time())
             self.bus.emit({"type": "sync", "phase": self.sync_state["phase"], "running": False,
                            "message": self.sync_state["message"], "result": res})
+            if self._rescan:
+                self._rescan = False
+                self.start_sync(download=False)
 
-    def _auto_sync_loop(self):
+    @staticmethod
+    def _signature(items) -> int:
+        return hash(tuple(sorted((it["id"], it["key"]) for it in items)))
+
+    def _auto_scan_loop(self):
+        """Start-up scan, then a cheap file-list check every N minutes; analyse only on change."""
+        time.sleep(2)
+        self.start_sync(download=False)
         while True:
             time.sleep(30)
-            m = float(self.cfg.get("auto_sync_minutes") or 0)
+            m = float(self.cfg.get("auto_scan_minutes") or 0)
             last = self.sync_state.get("finished") or 0
-            if m > 0 and time.time() - last > m * 60 and not self.sync_state["running"]:
-                self.start_sync()
+            if m <= 0 or time.time() - last < m * 60 or self.sync_state["running"]:
+                continue
+            try:
+                sig = self._signature(scan_local(self.cfg.photo_dir))
+            except Exception:  # noqa: BLE001
+                continue
+            if sig != self._scan_sig:
+                self.start_sync(download=False)
+            else:
+                self.sync_state["finished"] = time.time()
 
     def switch_model(self, rec_model: str):
         self.paths = model_paths(MODEL_DIR, rec_model)
@@ -174,7 +221,8 @@ def create_app() -> FastAPI:
                            "mode": S.cfg["camera_mode"]},
                 "sheet": S.sheet.status(), "paused": S.pipeline.paused,
                 "perf": {"fps": round(S.pipeline.fps, 1), "det_ms": round(S.pipeline.det_ms, 1),
-                         "rec_ms": round(S.pipeline.rec_ms, 1)}}
+                         "rec_ms": round(S.pipeline.rec_ms, 1), "emo_ms": round(S.pipeline.emo_ms, 1)},
+                "emotion_ready": S.pipeline.emotion_net is not None}
 
     @app.post("/api/config")
     async def set_config(req: Request):
@@ -194,6 +242,9 @@ def create_app() -> FastAPI:
                 S.camera.start()
         if old.get("rec_model") != S.cfg["rec_model"]:
             S.switch_model(S.cfg["rec_model"])
+        elif old.get("local_folder") != S.cfg.get("local_folder"):
+            ensure_photo_dir(S.cfg.photo_dir)
+            S.start_sync(download=False)
         return {"ok": True, "config": S.cfg.public()}
 
     # ------------------------------------------------------------------ sync
@@ -206,6 +257,50 @@ def create_app() -> FastAPI:
     @app.get("/api/sync")
     def sync_state():
         return S.sync_state
+
+    @app.post("/api/photos/upload")
+    async def upload_photo(req: Request, name: str, dept: str = ""):
+        """Save a staff photo into the local master folder (dept sub-folder) and analyse it."""
+        data = await req.body()
+        name = " ".join(name.split())
+        if not name or not data:
+            raise HTTPException(400, "ต้องระบุชื่อและรูป")
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            from .gallery import read_image
+            img = read_image(data)
+        if img is None:
+            return {"ok": False, "message": "ไฟล์นี้ไม่ใช่รูปภาพ"}
+        face, _ = await asyncio.to_thread(S.enroll_engine.largest_face_embedding, img)
+        if face is None:
+            return {"ok": False, "message": "😶 ไม่พบใบหน้าในรูปนี้ ลองใช้รูปหน้าตรงที่ชัดขึ้น"}
+        folder = os.path.join(S.cfg.photo_dir, safe_name(dept)) if dept.strip() else S.cfg.photo_dir
+        os.makedirs(folder, exist_ok=True)
+        ext = ".png" if data[:4] == b"\x89PNG" else ".jpg"
+        base = safe_name(name)
+        fn, i = base + ext, 2
+        existing = {f.lower() for f in os.listdir(folder)}
+        while fn.lower() in existing or any(fn.lower().replace(ext, e) in existing for e in IMAGE_EXT):
+            fn, i = f"{base} ({i}){ext}", i + 1
+        with open(os.path.join(folder, fn), "wb") as fh:
+            fh.write(data)
+        S.start_sync(download=False)
+        return {"ok": True, "file": os.path.relpath(os.path.join(folder, fn), S.cfg.photo_dir)}
+
+    @app.post("/api/photos/open")
+    def open_folder():
+        p = S.cfg.photo_dir
+        ensure_photo_dir(p)
+        try:
+            if os.name == "nt":
+                os.startfile(p)  # noqa: S606  (local desktop app)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", p])
+            else:
+                subprocess.Popen(["xdg-open", p])
+            return {"ok": True, "path": p}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "path": p, "message": str(e)}
 
     # ------------------------------------------------------------------ persons
     @app.get("/api/persons")
@@ -332,12 +427,13 @@ def create_app() -> FastAPI:
                             datetime.fromtimestamp(r["last"]).strftime("%Y-%m-%d %H:%M:%S")])
         else:
             w.writerow(["ลำดับ", "วันที่", "เวลา", "ชื่อ-สกุล", "กลุ่มสาระ/ฝ่าย", "ครั้งที่ (วันนี้)",
-                        "ครั้งที่ (สะสม)", "ความมั่นใจ", "บันทึกโดย"])
+                        "ครั้งที่ (สะสม)", "ความมั่นใจ", "อารมณ์ขณะเข้า", "บันทึกโดย"])
             for r in reversed(S.db.events(since=since, until=until, limit=100000)):
                 dt = datetime.fromtimestamp(r["ts"])
                 w.writerow([r["id"], dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M:%S"), r["name"], r["dept"],
                             r["count_today"], r["count_total"],
                             f"{r['score'] * 100:.0f}%" if r["score"] else "-",
+                            r.get("emotion") or "-",
                             "ผู้ดูแล" if r["manual"] else "กล้อง AI"])
         fn = f"facepwk_{since or 'all'}_{until or 'now'}{'_summary' if summary else ''}.csv"
         return Response(buf.getvalue().encode("utf-8"), media_type="text/csv",

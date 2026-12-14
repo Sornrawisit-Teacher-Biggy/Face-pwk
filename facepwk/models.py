@@ -15,6 +15,12 @@ PACKS = {
 }
 REQUIRED = ["det_10g.onnx", "w600k_r50.onnx", "det_500m.onnx", "w600k_mbf.onnx"]
 
+# Facial-expression model: HSEmotion EfficientNet-B0 (AffectNet), Apache-2.0,
+# https://github.com/av-savchenko/face-emotion-recognition
+EMOTION_FILE = "enet_b0_8_va_mtl.onnx"
+EMOTION_URL = ("https://raw.githubusercontent.com/av-savchenko/face-emotion-recognition/main/"
+               "models/affectnet_emotions/onnx/enet_b0_8_va_mtl.onnx")
+
 
 def missing(model_dir: str) -> list[str]:
     return [f for f in REQUIRED if not os.path.exists(os.path.join(model_dir, f))]
@@ -27,7 +33,31 @@ def model_paths(model_dir: str, rec_model: str = "accurate") -> dict:
         "live_det": p("det_500m.onnx"),
         "rec": p("w600k_r50.onnx") if rec_model == "accurate" else p("w600k_mbf.onnx"),
         "tag": "r50" if rec_model == "accurate" else "mbf",
+        "emotion": p(EMOTION_FILE),
     }
+
+
+def download_emotion(model_dir: str, log=print) -> bool:
+    """Optional model - the app still works without it (no mood display)."""
+    dst = os.path.join(model_dir, EMOTION_FILE)
+    if os.path.exists(dst):
+        return True
+    os.makedirs(model_dir, exist_ok=True)
+    log("⬇️  กำลังดาวน์โหลดโมเดลวิเคราะห์อารมณ์ (16 MB) ...")
+    try:
+        with requests.get(EMOTION_URL, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with open(dst + ".part", "wb") as fh:
+                for chunk in r.iter_content(1 << 20):
+                    fh.write(chunk)
+        if os.path.getsize(dst + ".part") < 1_000_000:
+            raise RuntimeError("ไฟล์ไม่สมบูรณ์")
+        os.replace(dst + ".part", dst)
+        log("✅ โมเดลวิเคราะห์อารมณ์พร้อมใช้งาน")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠️ ดาวน์โหลดโมเดลอารมณ์ไม่สำเร็จ ({e}) - ระบบยังใช้งานได้ แต่จะไม่แสดงอารมณ์")
+        return False
 
 
 def download(model_dir: str, log=print) -> None:
@@ -63,4 +93,5 @@ def download(model_dir: str, log=print) -> None:
 if __name__ == "__main__":
     from .config import MODEL_DIR
     download(MODEL_DIR)
+    download_emotion(MODEL_DIR)
     print("missing:", missing(MODEL_DIR) or "none")

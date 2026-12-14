@@ -216,6 +216,22 @@ function label(c, x, y, lines, bg, scale, yb) {
   c.font = `600 ${Math.round(17*scale)}px Kanit, sans-serif`; c.fillText(lines[0], x + 11*scale, ly + 5*scale);
   if (lines[1]) { c.font = `400 ${Math.round(13*scale)}px Kanit, sans-serif`; c.globalAlpha = .92; c.fillText(lines[1], x + 11*scale, ly + 26*scale); c.globalAlpha = 1; }
 }
+function moodBadge(c, cx, y, emo, scale) {
+  // pill under the face box: "😄 สุขมาก" + a small happiness gauge
+  const txt = `${emo.emoji} ${emo.label}`;
+  c.font = `600 ${Math.round(15*scale)}px Kanit, sans-serif`;
+  const tw = c.measureText(txt).width, W = Math.max(tw + 24*scale, 120*scale), H = 38*scale;
+  const x = Math.max(4, Math.min(cx - W/2, c.canvas.width - W - 4));
+  c.fillStyle = 'rgba(15,23,42,.78)'; c.shadowColor = 'rgba(0,0,0,.3)'; c.shadowBlur = 8;
+  roundRect(c, x, y, W, H, H/2.4); c.fill(); c.shadowBlur = 0;
+  c.strokeStyle = emo.color; c.lineWidth = 2*scale; roundRect(c, x, y, W, H, H/2.4); c.stroke();
+  c.fillStyle = '#fff'; c.textBaseline = 'top'; c.fillText(txt, x + (W - tw)/2, y + 4*scale);
+  const bw = W - 26*scale, bx = x + 13*scale, by = y + H - 9*scale;
+  c.fillStyle = 'rgba(255,255,255,.2)'; roundRect(c, bx, by, bw, 4*scale, 2*scale); c.fill();
+  const g = c.createLinearGradient(bx, 0, bx + bw, 0); g.addColorStop(0, '#60A5FA'); g.addColorStop(.5, '#FBBF24'); g.addColorStop(1, '#22C55E');
+  c.fillStyle = g; roundRect(c, bx, by, Math.max(4*scale, bw * emo.happy / 100), 4*scale, 2*scale); c.fill();
+  return H + 6*scale;
+}
 function render(now) {
   requestAnimationFrame(render);
   let src = null, W = 1280, H = 720;
@@ -274,7 +290,13 @@ function render(now) {
         q.bright !== undefined && q.bright < 40 ? 'แสงน้อยเกินไป 💡' : 'กำลังตรวจจับใบหน้า ...';
       lines = ['🟧 พบใบหน้า', tip]; bg = 'rgba(234,88,12,.9)';
     }
-    label(ctx, x1 - 2, y1 - 2, lines, bg, scale, y2);
+    let yb = y2;
+    if (f.emotion && f.status !== 'unknown' && CFG.emotion !== false) {
+      const below = y2 + 52*scale < canvas.height;      // no room under the box -> draw inside its bottom edge
+      const hgt = moodBadge(ctx, (x1 + x2) / 2, below ? y2 + 8*scale : y2 - 46*scale, f.emotion, scale);
+      if (below) yb += hgt + 8*scale;
+    }
+    label(ctx, x1 - 2, y1 - 2, lines, bg, scale, yb);
   }
   for (const k of [...disp.keys()]) if (!seen.has(k)) disp.delete(k);
 }
@@ -287,7 +309,7 @@ function feedRender() {
   if (!feedItems.length) { el.innerHTML = '<div class="empty"><div class="e">🌤️</div>ยังไม่มีใครเข้าห้องวันนี้</div>'; return; }
   el.innerHTML = feedItems.slice(0, 60).map(e => `
     <div class="feed-item">${e.thumb ? `<img src="${faceUrl(e.thumb)}">` : `<div class="avatar" style="display:flex;align-items:center;justify-content:center;font-size:22px">${initials(e.name)}</div>`}
-      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${deptEmoji(e.dept)} ${esc(e.dept||'')} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}</div></div>
+      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${deptEmoji(e.dept)} ${esc(e.dept||'')} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}${e.emotion ? ` · ${esc(e.emotion)}` : ''}</div></div>
       <div class="c"><b>${e.count_today}</b><span>ครั้ง</span></div></div>`).join('');
 }
 async function loadToday() {
@@ -307,6 +329,18 @@ function updateKpis() {
 let welcomeTimer;
 const FUN = ['ขอให้เป็นวันที่ดีนะคะ 🌈','วันนี้ดูสดใสมาก ✨','ยิ้มสวยมากเลย 😊','พร้อมลุยงานแล้ว 💪','ดื่มน้ำเยอะ ๆ นะคะ 💧',
   'ขอบคุณที่ทุ่มเทเพื่อนักเรียน 🧡','งานราบรื่นตลอดวันนะคะ 🍀','สู้ ๆ นะคะ 🚀'];
+const MOOD_LINE = {
+  very_happy: ['วันนี้ยิ้มสดใสมากเลย 😄✨', 'ความสุขล้นเลยนะคะวันนี้ 🌈'],
+  smile: ['รอยยิ้มสวยมากค่ะ 🙂', 'ยิ้มแล้วดูสดชื่นจัง 🌼'],
+  neutral: null,
+  gloomy: ['ยิ้มหน่อยนะคะ วันนี้ต้องดีแน่นอน 🌤️', 'พักดื่มน้ำสักแก้วนะคะ 💧'],
+  sad: ['เป็นกำลังใจให้นะคะ 🤗', 'ทุกอย่างจะผ่านไปด้วยดีค่ะ 🍀'],
+  crying: ['ส่งกำลังใจให้เต็มที่เลยค่ะ 🤗💛', 'ถ้าต้องการความช่วยเหลือ เพื่อนร่วมงานพร้อมเสมอนะคะ 💛'],
+  worried: ['ไม่ต้องกังวลนะคะ ค่อย ๆ ทำไปทีละอย่าง 🌿', 'หายใจลึก ๆ ทุกอย่างจะเรียบร้อยค่ะ 🍃'],
+  stressed: ['พักสายตาสักนิดนะคะ ☕', 'ใจเย็น ๆ นะคะ เป็นกำลังใจให้ 💪'],
+  surprised: ['มีเรื่องตื่นเต้นหรือเปล่าคะ 😮✨'],
+};
+function moodLine(emo) { const l = emo && MOOD_LINE[emo.key]; return l ? l[Math.random()*l.length|0] : ''; }
 function showWelcome(ev, unknown = false) {
   const el = $('#welcome');
   clearTimeout(welcomeTimer);
@@ -324,7 +358,9 @@ function showWelcome(ev, unknown = false) {
       <div style="min-width:0"><div class="greet">${ge} ${g}${first ? ' · คนแรกของวันนี้! 🎉' : ''}</div>
         <div class="nm">${esc(ev.name)}</div>
         <div class="dp">${deptEmoji(ev.dept)} ${esc(ev.dept || '')} · 🕒 ${hms(ev.ts)}</div>
-        <div class="dp" style="color:#E8590C">${FUN[Math.random()*FUN.length|0]}</div>
+        ${ev.emo ? `<div class="mood" style="--mc:${ev.emo.color}"><span class="me">${ev.emo.emoji}</span><span>อารมณ์ตอนนี้: <b>${esc(ev.emo.label)}</b></span>
+          <span class="hb" title="ระดับความสุข"><i style="width:${ev.emo.happy}%"></i></span><span class="hp">${ev.emo.happy}%</span></div>` : ''}
+        <div class="dp" style="color:#E8590C">${moodLine(ev.emo) || FUN[Math.random()*FUN.length|0]}</div>
         ${ev.score ? `<div class="conf" title="ความมั่นใจ"><i style="width:${Math.min(100, ev.score*140).toFixed(0)}%"></i></div>` : ''}</div>
       <div class="cnt"><span>เข้าห้องวันนี้</span><b>${ev.count_today}</b><span>ครั้งที่ · สะสม ${ev.count_total}</span></div>`;
   }
@@ -338,7 +374,8 @@ function onEvent(ev) {
     chime(ev.first_of_day ? 'first' : 'ok');
     if (ev.first_of_day) confetti();
     const nick = (ev.name || '').replace(/^(นางสาว|นาง|นาย|ว่าที่ร้อยตรี)\s*/, '').split(' ')[0];
-    speak(ev.count_today === 1 ? `${greeting()[0]}ค่ะ คุณครู${nick}` : `ยินดีต้อนรับกลับค่ะ คุณครู${nick} ครั้งที่ ${ev.count_today}`);
+    const k = ev.emo && ev.emo.key, cheer = ['sad', 'crying', 'worried', 'stressed'].includes(k) ? ' เป็นกำลังใจให้นะคะ' : (k === 'very_happy' ? ' วันนี้ยิ้มสดใสจังเลยค่ะ' : '');
+    speak((ev.count_today === 1 ? `${greeting()[0]}ค่ะ คุณครู${nick}` : `ยินดีต้อนรับกลับค่ะ คุณครู${nick} ครั้งที่ ${ev.count_today}`) + cheer);
     if (PAGE === 'dash' && !ev.demo) loadDash();
   } else if (ev.type === 'unknown') {
     showWelcome(ev, true); chime('bad');
@@ -427,7 +464,9 @@ async function refreshStatus() {
   if (CFG.camera_mode === 'browser') startBrowserCam(); else stopBrowserCam();
   if (!g.persons && !STATUS.sync.running && !refreshStatus.warned) {
     refreshStatus.warned = true;
-    const ok = await confirmBox('🧑‍🏫', 'ยังไม่มีข้อมูลใบหน้าบุคลากร', 'ต้องการดึงรูปจาก Google Drive และให้ AI เรียนรู้ใบหน้าตอนนี้เลยไหม?', '🚀 เริ่มซิงก์เลย');
+    const ok = await confirmBox('🧑‍🏫', 'ยังไม่มีข้อมูลใบหน้าบุคลากร',
+      `โฟลเดอร์รูปในเครื่องยังว่างอยู่ (<code>${esc(CFG.photo_dir || '')}</code>)<br>ต้องการ <b>นำเข้ารูปจาก Google Drive</b> มาเก็บไว้ในเครื่องตอนนี้เลยไหม?<br><span class="small muted">ทำครั้งเดียว ครั้งต่อไประบบใช้รูปจากเครื่องทันที ไม่ต้องดาวน์โหลดซ้ำ · หรือจะคัดลอกรูปใส่โฟลเดอร์เองก็ได้</span>`,
+      '☁️⬇️ นำเข้าเลย');
     if (ok) startSync(true);
   }
 }
@@ -468,6 +507,11 @@ async function loadDash() {
   $('#deptBars').innerHTML = d.depts.map((r, i) => `<div class="dept-row"><span>${deptEmoji(r.dept)} ${esc(r.dept || '-')}</span>
      <div class="track"><i style="width:${100*r.n/dm}%;background:${DEPT_COLORS[i % DEPT_COLORS.length]}"></i></div><b>${r.n}</b></div>`).join('')
      || '<div class="empty">—</div>';
+  const mm = Math.max(1, ...(d.moods || []).map(r => r.n));
+  $('#happyAvg').textContent = d.happy_avg != null ? `ความสุขเฉลี่ย ${d.happy_avg}%` : '';
+  $('#moodBars').innerHTML = (d.moods || []).map(r => `<div class="dept-row"><span>${esc(r.emotion)}</span>
+     <div class="track"><i style="width:${100*r.n/mm}%;background:linear-gradient(90deg,#FBBF24,#F26522)"></i></div><b>${r.n}</b></div>`).join('')
+     || '<div class="empty"><div class="e">😊</div>ยังไม่มีข้อมูลอารมณ์วันนี้</div>';
 }
 $('#dDay').onchange = loadDash;
 $('#dToday').onclick = () => { $('#dDay').value = ymd(new Date()); loadDash(); };
@@ -508,7 +552,7 @@ async function personModal(pid) {
   const photos = d.photos.map(m => `<div class="pg" title="${esc(m.file)}">${m.thumb ? `<img loading="lazy" src="${faceUrl(m.thumb)}">` : '<div class="ini" style="display:flex;align-items:center;justify-content:center;height:100%">🚫</div>'}
       <span class="flag">${!m.has_emb ? '⚠️' : m.outlier ? '🧐' : m.id.startsWith('cam:') ? '📷' : ''}</span></div>`).join('');
   const evs = d.events.slice(0, 30).map(e => `<tr><td>${new Date(e.ts*1000).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})}</td><td>${hms(e.ts)}</td>
-      <td>${e.count_today}</td><td>${e.score ? (e.score*100).toFixed(0) + '%' : '✋'}</td><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}">` : ''}</td></tr>`).join('');
+      <td>${e.count_today}</td><td>${e.score ? (e.score*100).toFixed(0) + '%' : '✋'}</td><td>${esc(e.emotion || '-')}</td><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}">` : ''}</td></tr>`).join('');
   const pr = modal(`${deptEmoji(p.dept)} ${esc(p.name)}`, `
     <div class="row" style="align-items:flex-start;gap:18px">
       ${p.thumb ? `<img src="${faceUrl(p.thumb)}" style="width:150px;height:150px;border-radius:20px;object-fit:cover">` : ''}
@@ -519,6 +563,7 @@ async function personModal(pid) {
           <div class="kpi k3"><div class="v">${d.events.length}</div><div class="l">สะสมทั้งหมด</div></div></div>
         <div class="row" style="margin-top:12px">
           <button class="btn sm pri" data-a="enroll">📸 เพิ่มใบหน้าจากกล้อง</button>
+          <button class="btn sm" data-a="upload">📤 เพิ่มรูปจากไฟล์</button>
           <button class="btn sm" data-a="manual">✋ บันทึกเข้า</button>
           <button class="btn sm ghost" data-a="toggle">${p.enabled === false ? '▶️ เปิดการจดจำ' : '⏸️ ปิดการจดจำ'}</button>
           <button class="btn sm ghost" data-a="resetcam">♻️ ล้างภาพจากกล้อง</button></div>
@@ -526,11 +571,12 @@ async function personModal(pid) {
     ${p.outliers?.length ? `<p class="small" style="color:#B45309">🧐 รูปที่อาจไม่ใช่บุคคลนี้ (ระบบไม่นำไปใช้): ${p.outliers.map(esc).join(', ')}</p>` : ''}
     ${p.no_face?.length ? `<p class="small" style="color:#DC2626">⚠️ ไม่พบใบหน้าในรูป: ${p.no_face.map(esc).join(', ')}</p>` : ''}
     <h4>🖼️ รูปที่ใช้เรียนรู้</h4><div class="photo-grid">${photos}</div>
-    <h4>📜 ประวัติล่าสุด</h4><div class="tbl-wrap" style="max-height:260px"><table class="t"><tr><th>วันที่</th><th>เวลา</th><th>ครั้งที่</th><th>มั่นใจ</th><th>ภาพ</th></tr>${evs || '<tr><td colspan=5 class="muted">ยังไม่มีประวัติ</td></tr>'}</table></div>`);
+    <h4>📜 ประวัติล่าสุด</h4><div class="tbl-wrap" style="max-height:260px"><table class="t"><tr><th>วันที่</th><th>เวลา</th><th>ครั้งที่</th><th>มั่นใจ</th><th>อารมณ์</th><th>ภาพ</th></tr>${evs || '<tr><td colspan=6 class="muted">ยังไม่มีประวัติ</td></tr>'}</table></div>`);
   const bg = modal.last;
   $$('[data-a]', bg).forEach(b => b.onclick = async () => {
     const a = b.dataset.a;
     if (a === 'enroll') { bg._close(); enrollDialog(pid); }
+    if (a === 'upload') { bg._close(); uploadDialog(pid); }
     if (a === 'manual') { const ev = await api.post('/api/events/manual', {pid}); bg._close(); }
     if (a === 'toggle') { await api.post(`/api/persons/${encodeURIComponent(pid)}/enabled`, {enabled: p.enabled === false}); bg._close(); loadPeople(); toast('👌', 'อัปเดตแล้ว'); }
     if (a === 'resetcam') { if (await confirmBox('♻️', 'ล้างภาพจากกล้อง?', 'ลบใบหน้าที่ลงทะเบียน/เรียนรู้จากกล้องของบุคคลนี้', 'ล้าง', true)) {
@@ -550,11 +596,12 @@ async function loadHistory() {
   const qs = `since=${$('#hFrom').value}&until=${$('#hTo').value}${$('#hPerson').value ? '&pid=' + encodeURIComponent($('#hPerson').value) : ''}`;
   const evs = await api.get('/api/events?limit=3000&' + qs);
   $('#hCount').textContent = `${evs.length} รายการ`;
-  $('#hTable').innerHTML = `<tr><th>ภาพ</th><th>วันที่</th><th>เวลา</th><th>ชื่อ-สกุล</th><th>ฝ่าย</th><th>ครั้งที่ (วัน)</th><th>มั่นใจ</th><th></th></tr>` +
+  $('#hTable').innerHTML = `<tr><th>ภาพ</th><th>วันที่</th><th>เวลา</th><th>ชื่อ-สกุล</th><th>ฝ่าย</th><th>ครั้งที่ (วัน)</th><th>มั่นใจ</th><th>อารมณ์</th><th></th></tr>` +
     (evs.map(e => `<tr><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}" data-big="${snapUrl(e.snapshot)}">` : '✋'}</td>
       <td>${thShort(e.day)}</td><td>${hms(e.ts)}</td><td><b>${esc(e.name)}</b></td><td>${deptEmoji(e.dept)} ${esc(e.dept)}</td>
       <td><span class="badge">${e.count_today}</span></td><td>${e.score ? `<span class="badge ${e.score > .5 ? 'g' : 'y'}">${(e.score*100).toFixed(0)}%</span>` : '<span class="badge b">ด้วยมือ</span>'}</td>
-      <td><button class="btn sm danger" data-del="${e.id}">🗑️</button></td></tr>`).join('') || '<tr><td colspan=8><div class="empty"><div class="e">📭</div>ไม่มีข้อมูล</div></td></tr>');
+      <td>${e.emotion ? esc(e.emotion) : '<span class="muted">-</span>'}</td>
+      <td><button class="btn sm danger" data-del="${e.id}">🗑️</button></td></tr>`).join('') || '<tr><td colspan=9><div class="empty"><div class="e">📭</div>ไม่มีข้อมูล</div></td></tr>');
   $$('[data-del]').forEach(b => b.onclick = async () => {
     if (await confirmBox('🗑️', 'ลบรายการนี้?', 'ใช้กรณีระบบนับผิด รายการจะถูกลบถาวร', 'ลบ', true)) { await api.del('/api/events/' + b.dataset.del); loadHistory(); loadToday(); toast('🗑️', 'ลบแล้ว'); }
   });
@@ -612,9 +659,11 @@ function fillSettings() {
     if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
     const lab = $('#v_' + el.dataset.k); if (lab) lab.textContent = v;
   });
-  segSet('#sDriveMode', CFG.drive_mode); segSet('#sCamMode', CFG.camera_mode); segSet('#sModel', CFG.rec_model); segSet('#sDet', String(CFG.det_size));
+  segSet('#sImportMode', CFG.import_mode || 'public'); segSet('#sCamMode', CFG.camera_mode); segSet('#sModel', CFG.rec_model); segSet('#sDet', String(CFG.det_size));
   modeVis();
   $('#lnkSheet').href = CFG.sheet_url || '#';
+  $('#photoDir').textContent = CFG.photo_dir || '-';
+  $('#emoHint').textContent = STATUS.emotion_ready ? '✅ โมเดลอารมณ์พร้อมใช้งาน · เป็นการประเมินจากสีหน้าเท่านั้น' : '⏳ ยังไม่มีโมเดลอารมณ์ (ระบบกำลังดาวน์โหลด ต้องใช้อินเทอร์เน็ตครั้งแรก)';
   const s = STATUS.sheet || {};
   $('#sheetStatus').innerHTML = `📬 ส่งแล้ว ${s.sent || 0} · รอส่ง ${s.pending || 0} · ล้มเหลว ${s.failed || 0}${s.last_error ? `<br>⚠️ ${esc(s.last_error)}` : ''}`;
   const sy = STATUS.sync || {};
@@ -622,9 +671,9 @@ function fillSettings() {
 }
 function segSet(id, v) { $$(id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
 function segGet(id) { return $(id + ' button.on')?.dataset.v; }
-['#sDriveMode', '#sCamMode', '#sModel', '#sDet'].forEach(id => $$(id + ' button').forEach(b => b.onclick = () => { segSet(id, b.dataset.v); modeVis(); }));
+['#sImportMode', '#sCamMode', '#sModel', '#sDet'].forEach(id => $$(id + ' button').forEach(b => b.onclick = () => { segSet(id, b.dataset.v); modeVis(); }));
 function modeVis() {
-  const m = segGet('#sDriveMode'), c = segGet('#sCamMode');
+  const m = segGet('#sImportMode'), c = segGet('#sCamMode');
   $$('[data-mode]').forEach(el => el.classList.toggle('hidden', !el.dataset.mode.split(' ').includes(m)));
   $$('[data-cam]').forEach(el => el.classList.toggle('hidden', el.dataset.cam !== c));
 }
@@ -635,7 +684,7 @@ function collectSettings() {
     const k = el.dataset.k;
     b[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.type === 'range') ? Number(el.value) : el.value;
   });
-  b.drive_mode = segGet('#sDriveMode'); b.camera_mode = segGet('#sCamMode'); b.rec_model = segGet('#sModel'); b.det_size = Number(segGet('#sDet'));
+  b.import_mode = segGet('#sImportMode'); b.camera_mode = segGet('#sCamMode'); b.rec_model = segGet('#sModel'); b.det_size = Number(segGet('#sDet'));
   return b;
 }
 async function saveSettings(quiet) {
@@ -650,11 +699,48 @@ async function startSync(download) {
   if (PAGE === 'settings') await saveSettings(true);
   const r = await api.post('/api/sync?download=' + download);
   if (!r.ok) toast('⏳', r.message, '', 'warn');
-  else toast('🚀', 'เริ่มซิงก์ข้อมูล', 'ดูความคืบหน้าที่ ⚙️ ตั้งค่า', 'ok');
+  else toast(download ? '☁️' : '🔄', download ? 'เริ่มนำเข้ารูปจาก Google Drive' : 'เริ่มสแกนโฟลเดอร์รูป', 'ดูความคืบหน้าที่ ⚙️ ตั้งค่า', 'ok');
 }
-$('#btnSync').onclick = () => startSync(true);
-$('#btnSync2').onclick = () => startSync(true);
-$('#btnReenroll').onclick = () => startSync(false);
+$('#btnSync').onclick = () => startSync(false);
+$('#btnSync2').onclick = () => startSync(false);
+$('#btnImport').onclick = () => startSync(true);
+$('#btnOpenFolder').onclick = async () => {
+  const r = await api.post('/api/photos/open');
+  r.ok ? toast('📂', 'เปิดโฟลเดอร์แล้ว', esc(r.path), 'ok') : toast('📂', 'ตำแหน่งโฟลเดอร์', esc(r.path), 'warn', 9000);
+};
+$('#btnUpload').onclick = () => uploadDialog();
+$('#btnUpload2').onclick = () => uploadDialog();
+async function uploadDialog(pid) {
+  const p = PERSONS.find(x => x.pid === pid);
+  const depts = [...new Set(PERSONS.map(x => x.dept).filter(Boolean))];
+  const body = `<p class="small muted" style="margin-top:0">รูปจะถูกบันทึกลงโฟลเดอร์ต้นฉบับในเครื่อง แล้ววิเคราะห์ทันที 🧠 · ใช้รูปหน้าตรง ชัด เห็นใบหน้าเต็ม</p>
+    <div class="field"><label>ชื่อ-สกุล (ตามรูปแบบไฟล์ เช่น 0301นางสาวใจดี  มีสุข)</label><input type="text" id="upName" value="${esc(p ? (p.code || '') + p.name : '')}"></div>
+    <div class="field"><label>กลุ่มสาระ/ฝ่าย (= โฟลเดอร์ย่อย)</label><input type="text" id="upDept" list="upDepts" value="${esc(p ? p.dept : '')}">
+      <datalist id="upDepts">${depts.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
+    <div class="drop" id="upDrop" style="padding:22px">🖼️ ลากรูปมาวาง หรือคลิกเพื่อเลือก (เลือกได้หลายรูป)<input type="file" id="upFile" accept="image/*" multiple hidden></div>
+    <div id="upList" class="small" style="margin-top:8px"></div>`;
+  const pr = modal(p ? `📤 เพิ่มรูปของ ${esc(p.name)}` : '📤 เพิ่มรูปบุคลากร', body,
+    [{label:'ปิด', cls:'ghost', value:null}, {label:'💾 บันทึกรูป', cls:'pri', value:'ok', keep: true}]);
+  const bg = modal.last; let files = [];
+  const show = () => $('#upList', bg).innerHTML = files.map(f => `📄 ${esc(f.name)}`).join('<br>');
+  const dz = $('#upDrop', bg), fi = $('#upFile', bg);
+  dz.onclick = () => fi.click(); fi.onchange = () => { files = [...fi.files]; show(); };
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); }; dz.ondragleave = () => dz.classList.remove('over');
+  dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); files = [...e.dataTransfer.files].filter(f => f.type.startsWith('image/')); show(); };
+  const okBtn = [...bg.querySelectorAll('button')].find(b => b.textContent.includes('บันทึกรูป'));
+  okBtn.onclick = async () => {
+    const name = $('#upName', bg).value.trim(), dept = $('#upDept', bg).value.trim();
+    if (!name || !files.length) { toast('✍️', 'กรุณาใส่ชื่อและเลือกรูป', '', 'warn'); return; }
+    okBtn.disabled = true; let ok = 0;
+    for (const f of files) {
+      const r = await (await fetch(`/api/photos/upload?name=${encodeURIComponent(name)}&dept=${encodeURIComponent(dept)}`, {method: 'POST', body: f})).json();
+      if (r.ok) ok++; else toast('😶', esc(f.name), esc(r.message || r.detail || 'ผิดพลาด'), 'err', 7000);
+    }
+    okBtn.disabled = false;
+    if (ok) { toast('🎉', `บันทึกรูปแล้ว ${ok} รูป`, 'กำลังวิเคราะห์ใบหน้า ...', 'ok'); bg._close(null); }
+  };
+  await pr;
+}
 $('#btnScanCam').onclick = async () => { toast('🔍', 'กำลังค้นหากล้อง ...'); const r = await api.get('/api/cameras');
   toast(r.cameras.length ? '📷' : '😢', r.cameras.length ? `พบกล้องหมายเลข ${r.cameras.join(', ')}` : 'ไม่พบกล้อง USB', '', r.cameras.length ? 'ok' : 'warn'); };
 $('#btnSheetTest').onclick = async () => { await saveSettings(true); const r = await api.post('/api/sheet/test');
