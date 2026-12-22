@@ -3,11 +3,21 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// ทุกคำขอ: ถ้ายังไม่ได้เข้าสู่ระบบ (401) เปิดหน้าต่างเข้าสู่ระบบแล้วลองใหม่ 1 ครั้ง (PWK Admin Standard)
+async function authFetch(u, opt = {}, retry = true) {
+  const r = await fetch(u, {credentials: 'same-origin', ...opt});
+  if (r.status === 401 && retry && await loginDialog()) return authFetch(u, opt, false);
+  if (r.status === 401 || r.status === 403) { let m = ''; try { m = (await r.json()).detail; } catch {} throw new Error(m || 'กรุณาเข้าสู่ระบบ'); }
+  return r;
+}
+const errText = async r => { const t = await r.text(); try { const j = JSON.parse(t); return typeof j.detail === 'string' ? j.detail : t; } catch { return t.slice(0, 200); } };
 const api = {
-  async get(u) { const r = await fetch(u); if (!r.ok) throw new Error(await r.text()); return r.json(); },
-  async post(u, b) { const r = await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
-    if (!r.ok) throw new Error((await r.text()).slice(0, 200)); return r.json(); },
-  async del(u) { const r = await fetch(u, {method:'DELETE'}); return r.json(); },
+  async get(u) { const r = await authFetch(u); if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async post(u, b) { const r = await authFetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
+    if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async patch(u, b) { const r = await authFetch(u, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
+    if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async del(u) { const r = await authFetch(u, {method:'DELETE'}); if (!r.ok) throw new Error(await errText(r)); return r.json(); },
 };
 const TH_DAYS = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
 const TH_MON = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
@@ -45,11 +55,13 @@ function greeting() {
   return ['สวัสดีตอนค่ำ', '🌙'];
 }
 let PAGE = 'live';
-function showPage(p) {
+async function showPage(p) {
+  if (p !== 'live' && !ME && !(await loginDialog(`เข้าสู่ระบบเพื่อเปิดหน้า "${$(`.tab[data-page="${p}"]`)?.textContent.trim() || ''}"`))) return;
+  if (p === 'settings' && ME?.role !== 'admin') { toast('🔒', 'หน้าตั้งค่าสำหรับผู้ดูแลระบบเท่านั้น', 'กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ', 'err'); return; }
   PAGE = p;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.page === p));
   $$('.page').forEach(s => s.classList.toggle('hidden', s.id !== 'page-' + p));
-  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: fillSettings}[p] || (()=>{}))();
+  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: () => { fillSettings(); loadUsers(); }}[p] || (()=>{}))();
 }
 $$('.tab').forEach(t => t.onclick = () => showPage(t.dataset.page));
 
@@ -638,7 +650,7 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.da
 $('#dropFile').onchange = e => e.target.files[0] && identify(e.target.files[0]);
 async function identify(file) {
   $('#idResult').innerHTML = '⏳ กำลังวิเคราะห์ ...';
-  const r = await (await fetch('/api/identify', {method: 'POST', body: file})).json();
+  const r = await (await authFetch('/api/identify', {method: 'POST', body: file})).json();
   const url = URL.createObjectURL(file);
   const boxes = r.faces.map(f => {
     const m = f.matches[0], ok = m && m.score >= r.threshold;
@@ -733,7 +745,7 @@ async function uploadDialog(pid) {
     if (!name || !files.length) { toast('✍️', 'กรุณาใส่ชื่อและเลือกรูป', '', 'warn'); return; }
     okBtn.disabled = true; let ok = 0;
     for (const f of files) {
-      const r = await (await fetch(`/api/photos/upload?name=${encodeURIComponent(name)}&dept=${encodeURIComponent(dept)}`, {method: 'POST', body: f})).json();
+      const r = await (await authFetch(`/api/photos/upload?name=${encodeURIComponent(name)}&dept=${encodeURIComponent(dept)}`, {method: 'POST', body: f})).json();
       if (r.ok) ok++; else toast('😶', esc(f.name), esc(r.message || r.detail || 'ผิดพลาด'), 'err', 7000);
     }
     okBtn.disabled = false;
@@ -765,6 +777,7 @@ document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').c
 
 /* ================================================================== boot */
 (async function boot() {
+  await loadSession();
   try { await refreshStatus(); } catch (e) { toast('❌', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', esc(e.message), 'err'); }
   connectWS();
   loadToday().catch(() => {});
@@ -772,3 +785,176 @@ document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').c
   const [g, e] = greeting();
   setTimeout(() => toast(e, `${g}ค่ะ 😊`, 'ระบบ Face PWK intelligent พร้อมทำงาน', 'ok'), 600);
 })();
+
+/* ================================================================== PWK Admin Standard: เข้าสู่ระบบ / บัญชีผู้ใช้ */
+let ME = null, SETUP_NEEDED = false;
+const ROLE_TH = {staff: 'เจ้าหน้าที่', head: 'หัวหน้ากลุ่ม', admin: 'ผู้ดูแลระบบ'};
+const PASSWORD_RULE = '8–64 ตัวอักษร มีทั้งตัวอักษรภาษาอังกฤษและตัวเลข ไม่มีช่องว่าง';
+function passwordProblem(pw) {
+  if (pw.length < 8 || pw.length > 64) return 'รหัสผ่านต้องมีความยาว 8–64 ตัวอักษร';
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return 'รหัสผ่านต้องมีทั้งตัวอักษรภาษาอังกฤษและตัวเลข';
+  if (/\s/.test(pw)) return 'รหัสผ่านต้องไม่มีช่องว่าง';
+  return '';
+}
+async function loadSession() {
+  try { const s = await (await fetch('/api/auth/session', {credentials: 'same-origin'})).json(); ME = s.user; SETUP_NEEDED = s.setup_needed; }
+  catch { ME = null; }
+  renderUserBox();
+}
+function renderUserBox() {
+  const box = $('#userBox'); if (!box) return;
+  box.innerHTML = ME
+    ? `<span class="chip ub-who" title="${esc(ME.username)}">${ME.is_owner ? '👑' : '👤'} <b>${esc(ME.display_name)}</b> <small>${ME.is_owner ? 'Admin424' : ROLE_TH[ME.role]}</small></span>
+       <button class="icon-btn" data-ub="pw" title="เปลี่ยนรหัสผ่าน">🔑</button><button class="icon-btn" data-ub="out" title="ออกจากระบบ">🚪</button>`
+    : `<button class="btn ghost ub-login" data-ub="in">🔐 เข้าสู่ระบบ</button>`;
+}
+document.addEventListener('click', async e => {
+  const a = e.target.closest('[data-ub]')?.dataset.ub; if (!a) return;
+  if (a === 'in') loginDialog();
+  if (a === 'pw') changePassword();
+  if (a === 'out') { await fetch('/api/auth/logout', {method: 'POST', credentials: 'same-origin'}); ME = null; renderUserBox(); showPage('live'); toast('🚪', 'ออกจากระบบแล้ว'); }
+});
+/** หน้าต่างกรอกฟอร์มที่ตรวจข้อมูลก่อนปิด: check(root) คืนข้อความผิดพลาด หรือ '' เมื่อสำเร็จ */
+function formModal(title, body, okLabel, check, focus) {
+  return new Promise(res => {
+    const p = modal(title, `<form class="auth-form" novalidate>${body}<div class="auth-err" role="alert"></div></form>`,
+      [{label: 'ยกเลิก', cls: 'ghost', value: false}, {label: okLabel, cls: 'pri', value: 'ok'}], 'dialog auth');
+    const bg = modal.last, form = bg.querySelector('form'), err = bg.querySelector('.auth-err');
+    const okBtn = [...bg.querySelectorAll('.mf .btn')].pop();
+    const submit = async ev => {
+      ev?.preventDefault(); err.textContent = ''; okBtn.disabled = true;
+      let m = ''; try { m = await check(bg); } catch (x) { m = x.message; }
+      okBtn.disabled = false;
+      if (m) { err.textContent = '⚠️ ' + m; form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake'); return; }
+      bg._close(true);
+    };
+    okBtn.onclick = submit; form.onsubmit = submit;
+    form.addEventListener('keydown', ev => { if (ev.key === 'Enter') submit(ev); });
+    p.then(v => res(v === true));
+    setTimeout(() => bg.querySelector(focus || 'input')?.focus(), 30);
+  });
+}
+const pwInput = (id, label, ac) => `<label for="${id}">${label}</label><div class="pw"><input id="${id}" type="password" autocomplete="${ac}" maxlength="64"><button type="button" class="eye" tabindex="-1" title="แสดง/ซ่อนรหัสผ่าน">👁️</button></div>`;
+document.addEventListener('click', e => {
+  const b = e.target.closest('.auth .eye'); if (!b) return;
+  const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? '👁️' : '🙈';
+});
+let loginOpen = null;
+async function loginDialog(message = '') {
+  if (loginOpen) return loginOpen;
+  loginOpen = (async () => {
+    await loadSession();
+    if (ME) return true;
+    if (SETUP_NEEDED) {
+      const ok = await formModal('🛡️ ตั้งค่าครั้งแรก — บัญชีผู้ดูแลหลัก',
+        `<p class="small muted" style="margin-top:0">ตามมาตรฐาน PWK Admin Standard บัญชีผู้ดูแลหลักใช้ชื่อผู้ใช้ <b>Admin424</b> (ลบ/ระงับไม่ได้) กรุณาตั้งรหัสผ่าน</p>
+         <label>ชื่อผู้ใช้ (Username)</label><input value="Admin424" disabled>
+         ${pwInput('suPw', `รหัสผ่าน (Password) <span class="hint">${PASSWORD_RULE}</span>`, 'new-password')}${pwInput('suPw2', 'ยืนยันรหัสผ่าน', 'new-password')}`,
+        '✅ สร้างบัญชีผู้ดูแลหลัก', async bg => {
+          const pw = bg.querySelector('#suPw').value;
+          const m = passwordProblem(pw) || (pw !== bg.querySelector('#suPw2').value ? 'ยืนยันรหัสผ่านไม่ตรงกัน' : '');
+          if (m) return m;
+          const r = await fetch('/api/auth/setup', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})});
+          if (!r.ok) return await errText(r);
+          const l = await fetch('/api/auth/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: 'Admin424', password: pw})});
+          return l.ok ? '' : await errText(l);
+        });
+      await loadSession();
+      if (ok) toast('👑', 'สร้างบัญชีผู้ดูแลหลัก Admin424 แล้ว', 'เพิ่มบัญชีทีมงานได้ที่ ⚙️ ตั้งค่า', 'ok');
+      return ok && !!ME;
+    }
+    const last = localStorage.getItem('last_username') || '';
+    const ok = await formModal('🔐 เข้าสู่ระบบ',
+      `<p class="small muted" style="margin-top:0">${esc(message || 'สำหรับผู้ดูแลระบบและทีมงาน · หน้าสแกนสดใช้งานได้โดยไม่ต้องเข้าสู่ระบบ')}</p>
+       <label for="lgUser">👤 ชื่อผู้ใช้ (Username)</label><input id="lgUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="กรอกชื่อผู้ใช้" value="${esc(last)}">
+       ${pwInput('lgPw', '🔒 รหัสผ่าน (Password)', 'current-password')}
+       <p class="small muted auth-std">💡 ลืมรหัสผ่าน ติดต่อผู้ดูแลระบบ · 🛡️ PWK Admin Standard · ผิดหลายครั้งระงับชั่วคราว</p>`,
+      '➡️ เข้าสู่ระบบ', async bg => {
+        const username = bg.querySelector('#lgUser').value.trim(), password = bg.querySelector('#lgPw').value;
+        if (!username) return 'กรุณากรอกชื่อผู้ใช้';
+        if (!password) return 'กรุณากรอกรหัสผ่าน';
+        const r = await fetch('/api/auth/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username, password})});
+        if (!r.ok) { bg.querySelector('#lgPw').select(); return await errText(r); }
+        localStorage.setItem('last_username', username);
+        return '';
+      }, last ? '#lgPw' : '#lgUser');
+    await loadSession();
+    if (ok && ME) toast(ME.is_owner ? '👑' : '👋', `ยินดีต้อนรับ ${ME.display_name}`, '', 'ok');
+    return ok && !!ME;
+  })();
+  try { return await loginOpen; } finally { loginOpen = null; }
+}
+async function changePassword() {
+  const ok = await formModal('🔑 เปลี่ยนรหัสผ่านของฉัน',
+    `<p class="small muted" style="margin-top:0">บัญชี <b>${esc(ME.is_owner ? 'Admin424' : ME.username)}</b> · รหัสผ่านใหม่ ${PASSWORD_RULE}</p>
+     ${pwInput('cpCur', 'รหัสผ่านปัจจุบัน', 'current-password')}${pwInput('cpNew', 'รหัสผ่านใหม่', 'new-password')}${pwInput('cpNew2', 'ยืนยันรหัสผ่านใหม่', 'new-password')}`,
+    '💾 บันทึกรหัสผ่านใหม่', async bg => {
+      const cur = bg.querySelector('#cpCur').value, pw = bg.querySelector('#cpNew').value;
+      if (!cur) return 'กรุณากรอกรหัสผ่านปัจจุบัน';
+      const m = passwordProblem(pw) || (pw !== bg.querySelector('#cpNew2').value ? 'ยืนยันรหัสผ่านใหม่ไม่ตรงกัน' : '');
+      if (m) return m;
+      await api.post('/api/auth/password', {current: cur, password: pw}); return '';
+    });
+  if (ok) toast('✅', 'เปลี่ยนรหัสผ่านแล้ว', 'เครื่องอื่นที่ใช้บัญชีนี้ถูกออกจากระบบ', 'ok');
+}
+let USERS = [];
+async function loadUsers() {
+  const card = $('#usersCard'); if (!card) return;
+  card.classList.toggle('hidden', ME?.role !== 'admin');
+  if (ME?.role !== 'admin') return;
+  USERS = await api.get('/api/auth/users');
+  $('#usersBody').innerHTML = USERS.map(u => {
+    const name = esc(u.is_owner ? 'Admin424' : u.username);
+    const acts = u.is_owner
+      ? (u.id === ME.id ? `<button class="btn sm" data-ua="edit">✏️</button> <button class="btn sm" data-ua="mypw">🔑 เปลี่ยนรหัสผ่าน</button>` : '<span class="small muted">🔒 บัญชีผู้ดูแลหลัก</span>')
+      : `<button class="btn sm" data-ua="edit" title="แก้ไข">✏️</button> <button class="btn sm" data-ua="pw" title="ตั้งรหัสผ่านใหม่">🔑</button>
+         ${u.id === ME.id ? '' : `<button class="btn sm" data-ua="toggle">${u.active ? '⏸️ ระงับ' : '▶️ เปิดใช้'}</button> <button class="btn sm danger" data-ua="del" title="ลบ">🗑️</button>`}`;
+    return `<tr data-id="${u.id}" class="${u.active ? '' : 'off'}"><td>${u.is_owner ? '👑 ' : ''}<b>${name}</b>${u.id === ME.id ? ' <span class="small muted">(คุณ)</span>' : ''}</td>
+      <td>${esc(u.display_name)}</td><td>${ROLE_TH[u.role]}</td><td>${u.active ? '🟢 ใช้งาน' : '⏸️ ระงับ'}</td>
+      <td class="small">${u.last_login_at ? new Date(u.last_login_at).toLocaleString('th-TH', {dateStyle: 'medium', timeStyle: 'short'}) : '—'}</td><td class="nowrap">${acts}</td></tr>`;
+  }).join('');
+}
+function userForm(u) {
+  const roles = Object.entries(ROLE_TH).map(([k, v]) => `<option value="${k}" ${u?.role === k ? 'selected' : ''}>${v}</option>`).join('');
+  return `${u ? `<p class="small muted" style="margin-top:0">ชื่อผู้ใช้: <b>${esc(u.is_owner ? 'Admin424' : u.username)}</b></p>`
+      : `<label for="ufUser">ชื่อผู้ใช้ (Username) <span class="hint">ภาษาอังกฤษ ตัวเลข . _ - (3–40 ตัว)</span></label><input id="ufUser" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="off">`}
+    <label for="ufName">ชื่อที่แสดง</label><input id="ufName" maxlength="120" value="${esc(u?.display_name || '')}">
+    <label for="ufRole">บทบาท</label><select id="ufRole" ${u?.is_owner ? 'disabled' : ''}>${roles}</select>
+    ${u ? '' : pwInput('ufPw', `รหัสผ่าน (Password) <span class="hint">${PASSWORD_RULE}</span>`, 'new-password') + pwInput('ufPw2', 'ยืนยันรหัสผ่าน', 'new-password')}`;
+}
+const pwPair = (bg, a, b) => { const pw = bg.querySelector(a).value; return passwordProblem(pw) || (pw !== bg.querySelector(b).value ? 'ยืนยันรหัสผ่านไม่ตรงกัน' : ''); };
+document.addEventListener('click', async e => {
+  if (e.target.closest('#btnUserAdd')) {
+    const ok = await formModal('➕ เพิ่มบัญชีผู้ใช้/ทีมงาน', userForm(null), '✅ สร้างบัญชี', async bg => {
+      const username = bg.querySelector('#ufUser').value.trim();
+      if (!/^[A-Za-z0-9_.-]{3,40}$/.test(username)) return 'ชื่อผู้ใช้ต้องเป็นภาษาอังกฤษ ตัวเลข หรือ . _ - ยาว 3–40 ตัวอักษร';
+      const m = pwPair(bg, '#ufPw', '#ufPw2'); if (m) return m;
+      await api.post('/api/auth/users', {username, display_name: bg.querySelector('#ufName').value.trim(), role: bg.querySelector('#ufRole').value, password: bg.querySelector('#ufPw').value});
+      return '';
+    });
+    if (ok) { toast('✅', 'สร้างบัญชีแล้ว', '', 'ok'); loadUsers(); }
+    return;
+  }
+  const act = e.target.closest('[data-ua]')?.dataset.ua; if (!act) return;
+  const u = USERS.find(x => x.id === Number(e.target.closest('tr').dataset.id));
+  const name = esc(u.is_owner ? 'Admin424' : u.username);
+  try {
+    if (act === 'mypw') return changePassword();
+    if (act === 'edit' && await formModal(`✏️ แก้ไขบัญชี ${name}`, userForm(u), '💾 บันทึก', async bg => {
+      await api.patch(`/api/auth/users/${u.id}`, {display_name: bg.querySelector('#ufName').value.trim(), ...(u.is_owner ? {} : {role: bg.querySelector('#ufRole').value})}); return '';
+    }, '#ufName')) toast('💾', 'บันทึกแล้ว');
+    if (act === 'pw' && await formModal(`🔑 ตั้งรหัสผ่านใหม่ให้ ${name}`,
+      `<p class="small muted" style="margin-top:0">${PASSWORD_RULE} · ผู้ใช้จะถูกออกจากระบบทุกเครื่อง แจ้งรหัสผ่านใหม่ให้ผู้ใช้โดยตรง</p>${pwInput('rpPw', 'รหัสผ่านใหม่', 'new-password')}${pwInput('rpPw2', 'ยืนยันรหัสผ่านใหม่', 'new-password')}`,
+      '🔑 ตั้งรหัสผ่าน', async bg => { const m = pwPair(bg, '#rpPw', '#rpPw2'); if (m) return m; await api.post(`/api/auth/users/${u.id}/password`, {password: bg.querySelector('#rpPw').value}); return ''; }))
+      toast('✅', 'ตั้งรหัสผ่านใหม่แล้ว', '', 'ok');
+    if (act === 'toggle') {
+      if (u.active && !(await confirmBox('⏸️', `ระงับบัญชี ${name}?`, 'ผู้ใช้จะถูกออกจากระบบทันที เปิดใช้ใหม่ได้ภายหลัง', 'ระงับ', true))) return;
+      await api.patch(`/api/auth/users/${u.id}`, {active: !u.active}); toast(u.active ? '⏸️' : '▶️', u.active ? 'ระงับบัญชีแล้ว' : 'เปิดใช้บัญชีแล้ว');
+    }
+    if (act === 'del') {
+      if (!(await confirmBox('🗑️', `ลบบัญชี ${name}?`, `${esc(u.display_name)} จะเข้าสู่ระบบไม่ได้อีก (ประวัติการใช้งานเดิมยังอยู่)`, 'ลบบัญชี', true))) return;
+      await api.del(`/api/auth/users/${u.id}`); toast('🗑️', 'ลบบัญชีแล้ว');
+    }
+  } catch (x) { toast('❌', 'ดำเนินการไม่สำเร็จ', esc(x.message), 'err'); }
+  loadUsers();
+});

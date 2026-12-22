@@ -47,6 +47,7 @@
   <span class="chip" id="chipCam"><i class="dot"></i>กล้อง</span>
   <span class="chip" id="chipAI"><i class="dot"></i>AI</span>
   <span class="chip" id="chipSheet"><i class="dot"></i>Sheet</span>
+  <span class="user-box" id="userBox"></span>
   <button class="icon-btn" id="btnTheme" title="สลับโหมดมืด/สว่าง">🌙</button>
   <button class="icon-btn" id="btnKiosk" title="โหมดหน้าจอเต็ม (Kiosk)">🖥️</button>
 </nav>
@@ -180,6 +181,13 @@
 
   <!-- ============================================================ SETTINGS -->
   <section class="page hidden" id="page-settings">
+    <div class="card hidden users-card" id="usersCard">
+      <div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">👥 บัญชีผู้ใช้และทีมงาน</h3>
+        <button class="btn pri" id="btnUserAdd">➕ เพิ่มบัญชี</button></div>
+      <p class="small muted">ผู้ดูแลระบบเพิ่ม/แก้ไข/ระงับ/ลบบัญชี และตั้งรหัสผ่านใหม่ให้ทีมงานได้ · 👑 Admin424 คือบัญชีผู้ดูแลหลัก (ลบ/ระงับไม่ได้ รหัสผ่านเปลี่ยนได้โดยเจ้าของบัญชีเท่านั้น) ·
+        <b>ผู้ดูแลระบบ</b> ตั้งค่า/ลงทะเบียนใบหน้า/ลบรายการ · <b>หัวหน้ากลุ่ม/เจ้าหน้าที่</b> ดูแดชบอร์ด ประวัติ บุคลากร และบันทึกเข้าด้วยตนเอง</p>
+      <div style="overflow-x:auto"><table class="t users-tbl"><thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อที่แสดง</th><th>บทบาท</th><th>สถานะ</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody id="usersBody"></tbody></table></div>
+    </div>
     <div class="set-grid">
       <div class="card">
         <h3>💻 โฟลเดอร์รูปต้นฉบับบุคลากร (ในเครื่อง)</h3>

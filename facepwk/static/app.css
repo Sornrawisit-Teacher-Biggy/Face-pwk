@@ -277,3 +277,31 @@ footer b{color:var(--o2)}
 details.imp{border:1.5px dashed var(--line,#f3d3bf);border-radius:14px;padding:10px 14px;background:var(--o-50)}
 details.imp summary{cursor:pointer;font-weight:600}
 [data-theme=dark] .welcome .mood{color:#e2e8f0;background:color-mix(in srgb,var(--mc) 22%,#111827)}
+
+/* ------------------------------------------------------------------ PWK Admin Standard: login + accounts */
+.user-box{display:inline-flex;align-items:center;gap:6px}
+.ub-who b{color:var(--ink);font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.ub-who small{color:var(--o2);font-size:11.5px}
+.btn.ub-login{padding:7px 14px}
+.dialog.auth{max-width:440px;text-align:left}
+.auth-form{display:flex;flex-direction:column;gap:6px}
+.auth-form label{font-size:13.5px;font-weight:500;margin-top:6px}
+.auth-form label .hint{font-weight:400;font-size:12px;color:var(--ink2)}
+.auth-form input,.auth-form select{width:100%}
+.auth-form input:disabled{opacity:.75}
+.auth-err{min-height:20px;color:var(--red);font-size:13.5px;font-weight:500}
+.auth-std{margin:6px 0 0;text-align:center}
+.pw{position:relative}
+.pw input{padding-right:44px}
+.pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:transparent;cursor:pointer;font-size:16px;padding:4px 6px}
+.shake{animation:shake .4s}
+@keyframes shake{20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
+.users-card{margin-bottom:18px}
+table.users-tbl td{white-space:normal}
+table.users-tbl tr.off td{opacity:.55}
+.nowrap{white-space:nowrap}
+@media (max-width:760px){.ub-who b,.ub-who small{display:none}}
+.tab{white-space:nowrap}
+.dialog.auth .mb{padding-top:16px}
+@media (max-width:1500px){.ub-who small{display:none}}
+@media (max-width:1400px){.ub-who b{display:none}}

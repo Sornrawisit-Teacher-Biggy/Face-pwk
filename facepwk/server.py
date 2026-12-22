@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from . import auth
 from .config import DATA_DIR, MODEL_DIR, Config
 from .db import DB
 from .drive_sync import (IMAGE_EXT, PhotoCache, ensure_photo_dir, has_photos, import_to_local,
@@ -190,6 +191,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Face PWK intelligent", version=__version__)
     S = AppState()
     app.state.S = S
+    A = auth.install(app, os.path.join(DATA_DIR, "facepwk.db"))  # PWK Admin Standard
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/", response_class=HTMLResponse)
@@ -227,6 +229,8 @@ def create_app() -> FastAPI:
     @app.post("/api/config")
     async def set_config(req: Request):
         body = await req.json()
+        if set(body) - {"theme"}:          # เปลี่ยนธีมได้ทุกคน (หน้า Kiosk) ตั้งค่าอื่นเฉพาะผู้ดูแลระบบ
+            A.require(req, ("admin",))
         old = dict(S.cfg)
         for k, v in body.items():
             if k not in S.cfg:
