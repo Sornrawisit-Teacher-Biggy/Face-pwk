@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import sys
 import threading
 import time
 from collections import Counter, deque
@@ -10,7 +11,8 @@ from collections import Counter, deque
 import cv2
 import numpy as np
 
-from .engine import SCRFD, ArcFace, EmotionNet, align_face, describe_emotion, emotion_crop, face_quality, imwrite
+from .engine import (SCRFD, ArcFace, EmotionNet, Face, align_face, describe_emotion, emotion_crop, face_quality,
+                     imwrite, kps_plausible, refine_face)
 from .gallery import face_thumb
 
 
@@ -50,6 +52,7 @@ class Track:
         self.emo_va = (0.0, 0.0)
         self.emotion = None           # dict from describe_emotion
         self.last_emo = 0.0
+        self.last_emb = None          # latest face embedding (used to de-duplicate strangers)
 
     def update(self, face, now):
         a = 0.55
@@ -93,6 +96,10 @@ class Pipeline:
         self.snap_dir = os.path.join(data_dir, "snapshots")
         os.makedirs(self.snap_dir, exist_ok=True)
         self.detector = SCRFD(models["live_det"], threads=2)  # leave cores for recognition
+        # accurate detector, run only on the face region right before recognition
+        self.refiner = SCRFD(models["enroll_det"], threads=2) if os.path.exists(models.get("enroll_det", "")) else None
+        self.recent_unknowns: deque = deque(maxlen=50)   # (ts, embedding) of strangers already logged
+        self.rejected = 0                 # faces skipped because their landmarks looked wrong
         self.recognizer = ArcFace(models["rec"])
         self.emotion_net = None
         self.load_emotion(models.get("emotion"))
@@ -219,7 +226,6 @@ class Pipeline:
         emo_due = self._emotion_on() and now - t.last_emo >= 0.35
         if not (rec_due or emo_due):
             return
-        from .engine import Face
         f = Face(bbox=t.bbox.copy(), score=t.det, kps=t.kps)
         q = face_quality(frame, f)
         q["ok"] = (q["size"] >= float(self.cfg["min_face"]) and q["sharp"] >= float(self.cfg["min_sharpness"])
@@ -230,7 +236,8 @@ class Pipeline:
             if not (emo_due and q["size"] >= 40 and q["frontal"] > 0.15):
                 return
             rec_due = False
-        crop = align_face(frame, t.kps) if rec_due else None
+        # alignment happens in the worker (after landmark refinement) so the camera loop stays fast
+        crop = (frame, t.bbox.copy(), t.kps.copy()) if rec_due else None
         ecrop = emotion_crop(frame, t.bbox) if emo_due else None
         try:
             self.rec_q.put_nowait((t, crop, q, ecrop))
@@ -252,7 +259,13 @@ class Pipeline:
                 except queue.Empty:
                     break
             try:
-                rec = [b for b in batch if b[1] is not None]
+                rec = []
+                for b in batch:
+                    if b[1] is None:
+                        continue
+                    aligned = self._prepare(b[0], *b[1], b[2])
+                    if aligned is not None:
+                        rec.append((b[0], aligned, b[2], b[3]))
                 if rec:
                     t0 = time.time()
                     embs = self.recognizer.embed_aligned([b[1] for b in rec], flip=False)
@@ -274,6 +287,29 @@ class Pipeline:
                 for b in batch:
                     b[0].pending = False
 
+    def _prepare(self, t: Track, frame, bbox, kps, q) -> np.ndarray | None:
+        """Refine landmarks with the accurate detector, sanity-check them and align the face.
+        Returns None when the face should not be used for recognition this time."""
+        if self.refiner is not None:
+            try:
+                rf = refine_face(self.refiner, frame, bbox)
+            except Exception:  # noqa: BLE001
+                rf = None
+            if rf is None:
+                # the accurate detector sees no face here: blurred, half out of view or not a face
+                self.rejected += 1
+                return None
+            kps = rf.kps
+            rq = face_quality(frame, rf)
+            q["frontal"] = rq["frontal"]
+            if rq["frontal"] <= 0.25:
+                self.rejected += 1
+                return None
+        if not kps_plausible(kps, bbox):
+            self.rejected += 1
+            return None
+        return align_face(frame, kps)
+
     @staticmethod
     def _update_emotion(t: Track, pr: dict):
         """Smooth over ~1 s so the mood label doesn't flicker on every frame."""
@@ -289,7 +325,12 @@ class Pipeline:
         cfg = self.cfg
         th, unk, margin = float(cfg["match_threshold"]), float(cfg["unknown_threshold"]), float(cfg["margin"])
         need = int(cfg["confirm_votes"])
+        if not matches:
+            # gallery is empty (first start, or still analysing photos): we cannot tell who this
+            # is yet, so don't call staff "strangers" and fill the stranger log with them
+            return
         t.recs += 1
+        t.last_emb = emb
         s1 = matches[0][1] if matches else 0.0
         s2 = matches[1][1] if len(matches) > 1 else 0.0
         pid = matches[0][0] if matches else None
@@ -312,8 +353,10 @@ class Pipeline:
                 t.counted = False
             sc = t.scores.get(best, [s1])
             t.score = float(np.mean(sc[-need:]))
-            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and q.get("frontal", 0) > 0.6
-                    and q.get("size", 0) > 90):
+            # learn only from unambiguous, well-established identities so a look-alike can never
+            # slowly "teach" the gallery the wrong face
+            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and (s1 - s2) >= 0.15
+                    and top[0][1] >= need and q.get("frontal", 0) > 0.6 and q.get("size", 0) > 90):
                 self.gallery.learn(best, emb)
         elif t.status != "confirmed":
             n_unknown = sum(1 for v in t.votes if v == "unknown")
@@ -368,6 +411,13 @@ class Pipeline:
 
     def _handle_unknown(self, t: Track, frame):
         t.unknown_logged = True
+        now = time.time()
+        if t.last_emb is not None:
+            # the same stranger walking out of view and back in is one visitor, not many
+            for ts, e in self.recent_unknowns:
+                if now - ts < 600 and float(e @ t.last_emb) > 0.45:
+                    return
+            self.recent_unknowns.append((now, t.last_emb))
         snap = None
         if self.cfg.get("save_unknowns"):
             snap = self._save_snapshot(frame, t.bbox, "unk")
@@ -455,6 +505,9 @@ class CameraLoop:
                 self.cap = self._open()
                 if not self.cap.isOpened():
                     self.error = f"เปิดกล้อง '{self.cfg.get('camera_source')}' ไม่ได้ - ลองเปลี่ยนเลขกล้องหรือใช้โหมดกล้องผ่านเบราว์เซอร์"
+                    if sys.platform == "darwin":
+                        self.error += (" · Mac: เปิด System Settings → Privacy & Security → Camera"
+                                       " แล้วอนุญาตให้ Terminal ใช้กล้อง จากนั้นปิดแล้วเปิดโปรแกรมใหม่")
                     time.sleep(2)
                     continue
                 self.error = None
