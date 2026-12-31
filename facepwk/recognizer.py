@@ -10,7 +10,7 @@ from collections import Counter, deque
 import cv2
 import numpy as np
 
-from .engine import SCRFD, ArcFace, align_face, face_quality, imwrite
+from .engine import SCRFD, ArcFace, EmotionNet, align_face, describe_emotion, emotion_crop, face_quality, imwrite
 from .gallery import face_thumb
 
 
@@ -46,6 +46,10 @@ class Track:
         self.unknown_logged = False
         self.event = None
         self.recs = 0
+        self.emo_probs = None         # EMA-smoothed emotion probabilities
+        self.emo_va = (0.0, 0.0)
+        self.emotion = None           # dict from describe_emotion
+        self.last_emo = 0.0
 
     def update(self, face, now):
         a = 0.55
@@ -90,6 +94,9 @@ class Pipeline:
         os.makedirs(self.snap_dir, exist_ok=True)
         self.detector = SCRFD(models["live_det"], threads=2)  # leave cores for recognition
         self.recognizer = ArcFace(models["rec"])
+        self.emotion_net = None
+        self.load_emotion(models.get("emotion"))
+        self.emo_ms = 0.0
         self.tracks: dict[int, Track] = {}
         self.lock = threading.RLock()
         self.rec_q: queue.Queue = queue.Queue(maxsize=8)
@@ -107,6 +114,13 @@ class Pipeline:
         # init "last seen" from history so a restart doesn't double count
         for r in db.q("SELECT pid, MAX(ts) t FROM events GROUP BY pid"):
             self.person_seen[r["pid"]] = r["t"]
+
+    def load_emotion(self, path):
+        if path and os.path.exists(path):
+            try:
+                self.emotion_net = EmotionNet(path)
+            except Exception as e:  # noqa: BLE001
+                print("[emotion] cannot load model:", e)
 
     def set_recognizer(self, path):
         with self.lock:
@@ -190,14 +204,20 @@ class Pipeline:
                 "name": p.get("name"), "dept": p.get("dept"), "thumb": p.get("thumb"),
                 "score": round(t.score, 3), "progress": round(progress, 2),
                 "quality": t.quality, "age": round(now - t.first_seen, 1),
-                "event": t.event, "lost": now - t.last_seen > 0.05}
+                "event": t.event, "lost": now - t.last_seen > 0.05,
+                "emotion": t.emotion if self._emotion_on() else None}
+
+    def _emotion_on(self) -> bool:
+        return self.emotion_net is not None and bool(self.cfg.get("emotion", True))
 
     # ------------------------------------------------------------------ recognition
     def _maybe_recognise(self, t: Track, frame, now):
         if t.pending:
             return
         interval = 2.0 if t.status == "confirmed" else (1.5 if t.status == "unknown" else 0.1)
-        if now - t.last_rec < interval:
+        rec_due = now - t.last_rec >= interval
+        emo_due = self._emotion_on() and now - t.last_emo >= 0.35
+        if not (rec_due or emo_due):
             return
         from .engine import Face
         f = Face(bbox=t.bbox.copy(), score=t.det, kps=t.kps)
@@ -206,12 +226,19 @@ class Pipeline:
                    and q["frontal"] > 0.25 and 35 < q["bright"] < 235)
         t.quality = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in q.items()}
         if not q["ok"]:
-            return
-        crop = align_face(frame, t.kps)
+            # mood still works on slightly soft / small faces
+            if not (emo_due and q["size"] >= 40 and q["frontal"] > 0.15):
+                return
+            rec_due = False
+        crop = align_face(frame, t.kps) if rec_due else None
+        ecrop = emotion_crop(frame, t.bbox) if emo_due else None
         try:
-            self.rec_q.put_nowait((t, crop, q))
+            self.rec_q.put_nowait((t, crop, q, ecrop))
             t.pending = True
-            t.last_rec = now
+            if rec_due:
+                t.last_rec = now
+            if emo_due:
+                t.last_emo = now
         except queue.Full:
             pass
 
@@ -225,18 +252,38 @@ class Pipeline:
                 except queue.Empty:
                     break
             try:
-                t0 = time.time()
-                embs = self.recognizer.embed_aligned([b[1] for b in batch], flip=False)
-                self.rec_ms = 0.8 * self.rec_ms + 0.2 * (time.time() - t0) * 1000 / len(batch)
-                for (t, _, q), emb in zip(batch, embs):
-                    matches = self.gallery.match(emb)
-                    with self.lock:
-                        self._vote(t, emb, matches, q)
+                rec = [b for b in batch if b[1] is not None]
+                if rec:
+                    t0 = time.time()
+                    embs = self.recognizer.embed_aligned([b[1] for b in rec], flip=False)
+                    self.rec_ms = 0.8 * self.rec_ms + 0.2 * (time.time() - t0) * 1000 / len(rec)
+                    for (t, _, q, _), emb in zip(rec, embs):
+                        matches = self.gallery.match(emb)
+                        with self.lock:
+                            self._vote(t, emb, matches, q)
+                emo = [b for b in batch if b[3] is not None]
+                if emo and self.emotion_net is not None:
+                    t0 = time.time()
+                    preds = self.emotion_net.predict([b[3] for b in emo])
+                    self.emo_ms = 0.8 * self.emo_ms + 0.2 * (time.time() - t0) * 1000 / len(emo)
+                    for b, pr in zip(emo, preds):
+                        self._update_emotion(b[0], pr)
             except Exception as e:  # noqa: BLE001
                 print("[rec] error:", e)
             finally:
-                for t, _, _ in batch:
-                    t.pending = False
+                for b in batch:
+                    b[0].pending = False
+
+    @staticmethod
+    def _update_emotion(t: Track, pr: dict):
+        """Smooth over ~1 s so the mood label doesn't flicker on every frame."""
+        a = 0.45
+        if t.emo_probs is None:
+            t.emo_probs, t.emo_va = pr["probs"], (pr["valence"], pr["arousal"])
+        else:
+            t.emo_probs = a * pr["probs"] + (1 - a) * t.emo_probs
+            t.emo_va = (a * pr["valence"] + (1 - a) * t.emo_va[0], a * pr["arousal"] + (1 - a) * t.emo_va[1])
+        t.emotion = describe_emotion(t.emo_probs, *t.emo_va)
 
     def _vote(self, t: Track, emb, matches, q):
         cfg = self.cfg
@@ -308,9 +355,12 @@ class Pipeline:
     def _register_entry(self, t: Track, frame, now):
         p = self.gallery.persons.get(t.pid, {})
         snap = self._save_snapshot(frame, t.bbox, "in")
+        emo = t.emotion if self._emotion_on() else None
+        mood = f"{emo['emoji']} {emo['label']}" if emo else ""
         ev = self.db.add_event(t.pid, p.get("name", t.pid), p.get("dept", ""), round(t.score, 3), snap,
-                               camera=self.cfg.get("room_name", ""), ts=now)
-        ev.update(type="entry", thumb=p.get("thumb"), code=p.get("code"))
+                               camera=self.cfg.get("room_name", ""), ts=now, emotion=mood,
+                               happy=emo["happy"] if emo else None)
+        ev.update(type="entry", thumb=p.get("thumb"), code=p.get("code"), emo=emo)
         t.event = {"type": "entry", "id": ev["id"], "count_today": ev["count_today"]}
         self.bus.emit(ev)
         if self.on_entry:

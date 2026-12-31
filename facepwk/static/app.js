@@ -3,11 +3,21 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// ทุกคำขอ: ถ้ายังไม่ได้เข้าสู่ระบบ (401) เปิดหน้าต่างเข้าสู่ระบบแล้วลองใหม่ 1 ครั้ง (PWK Admin Standard)
+async function authFetch(u, opt = {}, retry = true) {
+  const r = await fetch(u, {credentials: 'same-origin', ...opt});
+  if (r.status === 401 && retry && await loginDialog()) return authFetch(u, opt, false);
+  if (r.status === 401 || r.status === 403) { let m = ''; try { m = (await r.json()).detail; } catch {} throw new Error(m || 'กรุณาเข้าสู่ระบบ'); }
+  return r;
+}
+const errText = async r => { const t = await r.text(); try { const j = JSON.parse(t); return typeof j.detail === 'string' ? j.detail : t; } catch { return t.slice(0, 200); } };
 const api = {
-  async get(u) { const r = await fetch(u); if (!r.ok) throw new Error(await r.text()); return r.json(); },
-  async post(u, b) { const r = await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
-    if (!r.ok) throw new Error((await r.text()).slice(0, 200)); return r.json(); },
-  async del(u) { const r = await fetch(u, {method:'DELETE'}); return r.json(); },
+  async get(u) { const r = await authFetch(u); if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async post(u, b) { const r = await authFetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
+    if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async patch(u, b) { const r = await authFetch(u, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b || {})});
+    if (!r.ok) throw new Error(await errText(r)); return r.json(); },
+  async del(u) { const r = await authFetch(u, {method:'DELETE'}); if (!r.ok) throw new Error(await errText(r)); return r.json(); },
 };
 const TH_DAYS = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
 const TH_MON = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
@@ -45,11 +55,13 @@ function greeting() {
   return ['สวัสดีตอนค่ำ', '🌙'];
 }
 let PAGE = 'live';
-function showPage(p) {
+async function showPage(p) {
+  if (p !== 'live' && !ME && !(await loginDialog(`เข้าสู่ระบบเพื่อเปิดหน้า "${$(`.tab[data-page="${p}"]`)?.textContent.trim() || ''}"`))) return;
+  if (p === 'settings' && ME?.role !== 'admin') { toast('🔒', 'หน้าตั้งค่าสำหรับผู้ดูแลระบบเท่านั้น', 'กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ', 'err'); return; }
   PAGE = p;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.page === p));
   $$('.page').forEach(s => s.classList.toggle('hidden', s.id !== 'page-' + p));
-  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: fillSettings}[p] || (()=>{}))();
+  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: () => { fillSettings(); loadUsers(); }}[p] || (()=>{}))();
 }
 $$('.tab').forEach(t => t.onclick = () => showPage(t.dataset.page));
 
@@ -216,6 +228,22 @@ function label(c, x, y, lines, bg, scale, yb) {
   c.font = `600 ${Math.round(17*scale)}px Kanit, sans-serif`; c.fillText(lines[0], x + 11*scale, ly + 5*scale);
   if (lines[1]) { c.font = `400 ${Math.round(13*scale)}px Kanit, sans-serif`; c.globalAlpha = .92; c.fillText(lines[1], x + 11*scale, ly + 26*scale); c.globalAlpha = 1; }
 }
+function moodBadge(c, cx, y, emo, scale) {
+  // pill under the face box: "😄 สุขมาก" + a small happiness gauge
+  const txt = `${emo.emoji} ${emo.label}`;
+  c.font = `600 ${Math.round(15*scale)}px Kanit, sans-serif`;
+  const tw = c.measureText(txt).width, W = Math.max(tw + 24*scale, 120*scale), H = 38*scale;
+  const x = Math.max(4, Math.min(cx - W/2, c.canvas.width - W - 4));
+  c.fillStyle = 'rgba(15,23,42,.78)'; c.shadowColor = 'rgba(0,0,0,.3)'; c.shadowBlur = 8;
+  roundRect(c, x, y, W, H, H/2.4); c.fill(); c.shadowBlur = 0;
+  c.strokeStyle = emo.color; c.lineWidth = 2*scale; roundRect(c, x, y, W, H, H/2.4); c.stroke();
+  c.fillStyle = '#fff'; c.textBaseline = 'top'; c.fillText(txt, x + (W - tw)/2, y + 4*scale);
+  const bw = W - 26*scale, bx = x + 13*scale, by = y + H - 9*scale;
+  c.fillStyle = 'rgba(255,255,255,.2)'; roundRect(c, bx, by, bw, 4*scale, 2*scale); c.fill();
+  const g = c.createLinearGradient(bx, 0, bx + bw, 0); g.addColorStop(0, '#60A5FA'); g.addColorStop(.5, '#FBBF24'); g.addColorStop(1, '#22C55E');
+  c.fillStyle = g; roundRect(c, bx, by, Math.max(4*scale, bw * emo.happy / 100), 4*scale, 2*scale); c.fill();
+  return H + 6*scale;
+}
 function render(now) {
   requestAnimationFrame(render);
   let src = null, W = 1280, H = 720;
@@ -274,7 +302,13 @@ function render(now) {
         q.bright !== undefined && q.bright < 40 ? 'แสงน้อยเกินไป 💡' : 'กำลังตรวจจับใบหน้า ...';
       lines = ['🟧 พบใบหน้า', tip]; bg = 'rgba(234,88,12,.9)';
     }
-    label(ctx, x1 - 2, y1 - 2, lines, bg, scale, y2);
+    let yb = y2;
+    if (f.emotion && f.status !== 'unknown' && CFG.emotion !== false) {
+      const below = y2 + 52*scale < canvas.height;      // no room under the box -> draw inside its bottom edge
+      const hgt = moodBadge(ctx, (x1 + x2) / 2, below ? y2 + 8*scale : y2 - 46*scale, f.emotion, scale);
+      if (below) yb += hgt + 8*scale;
+    }
+    label(ctx, x1 - 2, y1 - 2, lines, bg, scale, yb);
   }
   for (const k of [...disp.keys()]) if (!seen.has(k)) disp.delete(k);
 }
@@ -287,7 +321,7 @@ function feedRender() {
   if (!feedItems.length) { el.innerHTML = '<div class="empty"><div class="e">🌤️</div>ยังไม่มีใครเข้าห้องวันนี้</div>'; return; }
   el.innerHTML = feedItems.slice(0, 60).map(e => `
     <div class="feed-item">${e.thumb ? `<img src="${faceUrl(e.thumb)}">` : `<div class="avatar" style="display:flex;align-items:center;justify-content:center;font-size:22px">${initials(e.name)}</div>`}
-      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${deptEmoji(e.dept)} ${esc(e.dept||'')} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}</div></div>
+      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${deptEmoji(e.dept)} ${esc(e.dept||'')} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}${e.emotion ? ` · ${esc(e.emotion)}` : ''}</div></div>
       <div class="c"><b>${e.count_today}</b><span>ครั้ง</span></div></div>`).join('');
 }
 async function loadToday() {
@@ -307,6 +341,18 @@ function updateKpis() {
 let welcomeTimer;
 const FUN = ['ขอให้เป็นวันที่ดีนะคะ 🌈','วันนี้ดูสดใสมาก ✨','ยิ้มสวยมากเลย 😊','พร้อมลุยงานแล้ว 💪','ดื่มน้ำเยอะ ๆ นะคะ 💧',
   'ขอบคุณที่ทุ่มเทเพื่อนักเรียน 🧡','งานราบรื่นตลอดวันนะคะ 🍀','สู้ ๆ นะคะ 🚀'];
+const MOOD_LINE = {
+  very_happy: ['วันนี้ยิ้มสดใสมากเลย 😄✨', 'ความสุขล้นเลยนะคะวันนี้ 🌈'],
+  smile: ['รอยยิ้มสวยมากค่ะ 🙂', 'ยิ้มแล้วดูสดชื่นจัง 🌼'],
+  neutral: null,
+  gloomy: ['ยิ้มหน่อยนะคะ วันนี้ต้องดีแน่นอน 🌤️', 'พักดื่มน้ำสักแก้วนะคะ 💧'],
+  sad: ['เป็นกำลังใจให้นะคะ 🤗', 'ทุกอย่างจะผ่านไปด้วยดีค่ะ 🍀'],
+  crying: ['ส่งกำลังใจให้เต็มที่เลยค่ะ 🤗💛', 'ถ้าต้องการความช่วยเหลือ เพื่อนร่วมงานพร้อมเสมอนะคะ 💛'],
+  worried: ['ไม่ต้องกังวลนะคะ ค่อย ๆ ทำไปทีละอย่าง 🌿', 'หายใจลึก ๆ ทุกอย่างจะเรียบร้อยค่ะ 🍃'],
+  stressed: ['พักสายตาสักนิดนะคะ ☕', 'ใจเย็น ๆ นะคะ เป็นกำลังใจให้ 💪'],
+  surprised: ['มีเรื่องตื่นเต้นหรือเปล่าคะ 😮✨'],
+};
+function moodLine(emo) { const l = emo && MOOD_LINE[emo.key]; return l ? l[Math.random()*l.length|0] : ''; }
 function showWelcome(ev, unknown = false) {
   const el = $('#welcome');
   clearTimeout(welcomeTimer);
@@ -324,7 +370,9 @@ function showWelcome(ev, unknown = false) {
       <div style="min-width:0"><div class="greet">${ge} ${g}${first ? ' · คนแรกของวันนี้! 🎉' : ''}</div>
         <div class="nm">${esc(ev.name)}</div>
         <div class="dp">${deptEmoji(ev.dept)} ${esc(ev.dept || '')} · 🕒 ${hms(ev.ts)}</div>
-        <div class="dp" style="color:#E8590C">${FUN[Math.random()*FUN.length|0]}</div>
+        ${ev.emo ? `<div class="mood" style="--mc:${ev.emo.color}"><span class="me">${ev.emo.emoji}</span><span>อารมณ์ตอนนี้: <b>${esc(ev.emo.label)}</b></span>
+          <span class="hb" title="ระดับความสุข"><i style="width:${ev.emo.happy}%"></i></span><span class="hp">${ev.emo.happy}%</span></div>` : ''}
+        <div class="dp" style="color:#E8590C">${moodLine(ev.emo) || FUN[Math.random()*FUN.length|0]}</div>
         ${ev.score ? `<div class="conf" title="ความมั่นใจ"><i style="width:${Math.min(100, ev.score*140).toFixed(0)}%"></i></div>` : ''}</div>
       <div class="cnt"><span>เข้าห้องวันนี้</span><b>${ev.count_today}</b><span>ครั้งที่ · สะสม ${ev.count_total}</span></div>`;
   }
@@ -338,7 +386,8 @@ function onEvent(ev) {
     chime(ev.first_of_day ? 'first' : 'ok');
     if (ev.first_of_day) confetti();
     const nick = (ev.name || '').replace(/^(นางสาว|นาง|นาย|ว่าที่ร้อยตรี)\s*/, '').split(' ')[0];
-    speak(ev.count_today === 1 ? `${greeting()[0]}ค่ะ คุณครู${nick}` : `ยินดีต้อนรับกลับค่ะ คุณครู${nick} ครั้งที่ ${ev.count_today}`);
+    const k = ev.emo && ev.emo.key, cheer = ['sad', 'crying', 'worried', 'stressed'].includes(k) ? ' เป็นกำลังใจให้นะคะ' : (k === 'very_happy' ? ' วันนี้ยิ้มสดใสจังเลยค่ะ' : '');
+    speak((ev.count_today === 1 ? `${greeting()[0]}ค่ะ คุณครู${nick}` : `ยินดีต้อนรับกลับค่ะ คุณครู${nick} ครั้งที่ ${ev.count_today}`) + cheer);
     if (PAGE === 'dash' && !ev.demo) loadDash();
   } else if (ev.type === 'unknown') {
     showWelcome(ev, true); chime('bad');
@@ -427,7 +476,9 @@ async function refreshStatus() {
   if (CFG.camera_mode === 'browser') startBrowserCam(); else stopBrowserCam();
   if (!g.persons && !STATUS.sync.running && !refreshStatus.warned) {
     refreshStatus.warned = true;
-    const ok = await confirmBox('🧑‍🏫', 'ยังไม่มีข้อมูลใบหน้าบุคลากร', 'ต้องการดึงรูปจาก Google Drive และให้ AI เรียนรู้ใบหน้าตอนนี้เลยไหม?', '🚀 เริ่มซิงก์เลย');
+    const ok = await confirmBox('🧑‍🏫', 'ยังไม่มีข้อมูลใบหน้าบุคลากร',
+      `โฟลเดอร์รูปในเครื่องยังว่างอยู่ (<code>${esc(CFG.photo_dir || '')}</code>)<br>ต้องการ <b>นำเข้ารูปจาก Google Drive</b> มาเก็บไว้ในเครื่องตอนนี้เลยไหม?<br><span class="small muted">ทำครั้งเดียว ครั้งต่อไประบบใช้รูปจากเครื่องทันที ไม่ต้องดาวน์โหลดซ้ำ · หรือจะคัดลอกรูปใส่โฟลเดอร์เองก็ได้</span>`,
+      '☁️⬇️ นำเข้าเลย');
     if (ok) startSync(true);
   }
 }
@@ -468,6 +519,11 @@ async function loadDash() {
   $('#deptBars').innerHTML = d.depts.map((r, i) => `<div class="dept-row"><span>${deptEmoji(r.dept)} ${esc(r.dept || '-')}</span>
      <div class="track"><i style="width:${100*r.n/dm}%;background:${DEPT_COLORS[i % DEPT_COLORS.length]}"></i></div><b>${r.n}</b></div>`).join('')
      || '<div class="empty">—</div>';
+  const mm = Math.max(1, ...(d.moods || []).map(r => r.n));
+  $('#happyAvg').textContent = d.happy_avg != null ? `ความสุขเฉลี่ย ${d.happy_avg}%` : '';
+  $('#moodBars').innerHTML = (d.moods || []).map(r => `<div class="dept-row"><span>${esc(r.emotion)}</span>
+     <div class="track"><i style="width:${100*r.n/mm}%;background:linear-gradient(90deg,#FBBF24,#F26522)"></i></div><b>${r.n}</b></div>`).join('')
+     || '<div class="empty"><div class="e">😊</div>ยังไม่มีข้อมูลอารมณ์วันนี้</div>';
 }
 $('#dDay').onchange = loadDash;
 $('#dToday').onclick = () => { $('#dDay').value = ymd(new Date()); loadDash(); };
@@ -508,7 +564,7 @@ async function personModal(pid) {
   const photos = d.photos.map(m => `<div class="pg" title="${esc(m.file)}">${m.thumb ? `<img loading="lazy" src="${faceUrl(m.thumb)}">` : '<div class="ini" style="display:flex;align-items:center;justify-content:center;height:100%">🚫</div>'}
       <span class="flag">${!m.has_emb ? '⚠️' : m.outlier ? '🧐' : m.id.startsWith('cam:') ? '📷' : ''}</span></div>`).join('');
   const evs = d.events.slice(0, 30).map(e => `<tr><td>${new Date(e.ts*1000).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})}</td><td>${hms(e.ts)}</td>
-      <td>${e.count_today}</td><td>${e.score ? (e.score*100).toFixed(0) + '%' : '✋'}</td><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}">` : ''}</td></tr>`).join('');
+      <td>${e.count_today}</td><td>${e.score ? (e.score*100).toFixed(0) + '%' : '✋'}</td><td>${esc(e.emotion || '-')}</td><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}">` : ''}</td></tr>`).join('');
   const pr = modal(`${deptEmoji(p.dept)} ${esc(p.name)}`, `
     <div class="row" style="align-items:flex-start;gap:18px">
       ${p.thumb ? `<img src="${faceUrl(p.thumb)}" style="width:150px;height:150px;border-radius:20px;object-fit:cover">` : ''}
@@ -519,6 +575,7 @@ async function personModal(pid) {
           <div class="kpi k3"><div class="v">${d.events.length}</div><div class="l">สะสมทั้งหมด</div></div></div>
         <div class="row" style="margin-top:12px">
           <button class="btn sm pri" data-a="enroll">📸 เพิ่มใบหน้าจากกล้อง</button>
+          <button class="btn sm" data-a="upload">📤 เพิ่มรูปจากไฟล์</button>
           <button class="btn sm" data-a="manual">✋ บันทึกเข้า</button>
           <button class="btn sm ghost" data-a="toggle">${p.enabled === false ? '▶️ เปิดการจดจำ' : '⏸️ ปิดการจดจำ'}</button>
           <button class="btn sm ghost" data-a="resetcam">♻️ ล้างภาพจากกล้อง</button></div>
@@ -526,11 +583,12 @@ async function personModal(pid) {
     ${p.outliers?.length ? `<p class="small" style="color:#B45309">🧐 รูปที่อาจไม่ใช่บุคคลนี้ (ระบบไม่นำไปใช้): ${p.outliers.map(esc).join(', ')}</p>` : ''}
     ${p.no_face?.length ? `<p class="small" style="color:#DC2626">⚠️ ไม่พบใบหน้าในรูป: ${p.no_face.map(esc).join(', ')}</p>` : ''}
     <h4>🖼️ รูปที่ใช้เรียนรู้</h4><div class="photo-grid">${photos}</div>
-    <h4>📜 ประวัติล่าสุด</h4><div class="tbl-wrap" style="max-height:260px"><table class="t"><tr><th>วันที่</th><th>เวลา</th><th>ครั้งที่</th><th>มั่นใจ</th><th>ภาพ</th></tr>${evs || '<tr><td colspan=5 class="muted">ยังไม่มีประวัติ</td></tr>'}</table></div>`);
+    <h4>📜 ประวัติล่าสุด</h4><div class="tbl-wrap" style="max-height:260px"><table class="t"><tr><th>วันที่</th><th>เวลา</th><th>ครั้งที่</th><th>มั่นใจ</th><th>อารมณ์</th><th>ภาพ</th></tr>${evs || '<tr><td colspan=6 class="muted">ยังไม่มีประวัติ</td></tr>'}</table></div>`);
   const bg = modal.last;
   $$('[data-a]', bg).forEach(b => b.onclick = async () => {
     const a = b.dataset.a;
     if (a === 'enroll') { bg._close(); enrollDialog(pid); }
+    if (a === 'upload') { bg._close(); uploadDialog(pid); }
     if (a === 'manual') { const ev = await api.post('/api/events/manual', {pid}); bg._close(); }
     if (a === 'toggle') { await api.post(`/api/persons/${encodeURIComponent(pid)}/enabled`, {enabled: p.enabled === false}); bg._close(); loadPeople(); toast('👌', 'อัปเดตแล้ว'); }
     if (a === 'resetcam') { if (await confirmBox('♻️', 'ล้างภาพจากกล้อง?', 'ลบใบหน้าที่ลงทะเบียน/เรียนรู้จากกล้องของบุคคลนี้', 'ล้าง', true)) {
@@ -550,11 +608,12 @@ async function loadHistory() {
   const qs = `since=${$('#hFrom').value}&until=${$('#hTo').value}${$('#hPerson').value ? '&pid=' + encodeURIComponent($('#hPerson').value) : ''}`;
   const evs = await api.get('/api/events?limit=3000&' + qs);
   $('#hCount').textContent = `${evs.length} รายการ`;
-  $('#hTable').innerHTML = `<tr><th>ภาพ</th><th>วันที่</th><th>เวลา</th><th>ชื่อ-สกุล</th><th>ฝ่าย</th><th>ครั้งที่ (วัน)</th><th>มั่นใจ</th><th></th></tr>` +
+  $('#hTable').innerHTML = `<tr><th>ภาพ</th><th>วันที่</th><th>เวลา</th><th>ชื่อ-สกุล</th><th>ฝ่าย</th><th>ครั้งที่ (วัน)</th><th>มั่นใจ</th><th>อารมณ์</th><th></th></tr>` +
     (evs.map(e => `<tr><td>${e.snapshot ? `<img class="snap" src="${snapUrl(e.snapshot)}" data-big="${snapUrl(e.snapshot)}">` : '✋'}</td>
       <td>${thShort(e.day)}</td><td>${hms(e.ts)}</td><td><b>${esc(e.name)}</b></td><td>${deptEmoji(e.dept)} ${esc(e.dept)}</td>
       <td><span class="badge">${e.count_today}</span></td><td>${e.score ? `<span class="badge ${e.score > .5 ? 'g' : 'y'}">${(e.score*100).toFixed(0)}%</span>` : '<span class="badge b">ด้วยมือ</span>'}</td>
-      <td><button class="btn sm danger" data-del="${e.id}">🗑️</button></td></tr>`).join('') || '<tr><td colspan=8><div class="empty"><div class="e">📭</div>ไม่มีข้อมูล</div></td></tr>');
+      <td>${e.emotion ? esc(e.emotion) : '<span class="muted">-</span>'}</td>
+      <td><button class="btn sm danger" data-del="${e.id}">🗑️</button></td></tr>`).join('') || '<tr><td colspan=9><div class="empty"><div class="e">📭</div>ไม่มีข้อมูล</div></td></tr>');
   $$('[data-del]').forEach(b => b.onclick = async () => {
     if (await confirmBox('🗑️', 'ลบรายการนี้?', 'ใช้กรณีระบบนับผิด รายการจะถูกลบถาวร', 'ลบ', true)) { await api.del('/api/events/' + b.dataset.del); loadHistory(); loadToday(); toast('🗑️', 'ลบแล้ว'); }
   });
@@ -591,7 +650,7 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.da
 $('#dropFile').onchange = e => e.target.files[0] && identify(e.target.files[0]);
 async function identify(file) {
   $('#idResult').innerHTML = '⏳ กำลังวิเคราะห์ ...';
-  const r = await (await fetch('/api/identify', {method: 'POST', body: file})).json();
+  const r = await (await authFetch('/api/identify', {method: 'POST', body: file})).json();
   const url = URL.createObjectURL(file);
   const boxes = r.faces.map(f => {
     const m = f.matches[0], ok = m && m.score >= r.threshold;
@@ -612,9 +671,11 @@ function fillSettings() {
     if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
     const lab = $('#v_' + el.dataset.k); if (lab) lab.textContent = v;
   });
-  segSet('#sDriveMode', CFG.drive_mode); segSet('#sCamMode', CFG.camera_mode); segSet('#sModel', CFG.rec_model); segSet('#sDet', String(CFG.det_size));
+  segSet('#sImportMode', CFG.import_mode || 'public'); segSet('#sCamMode', CFG.camera_mode); segSet('#sModel', CFG.rec_model); segSet('#sDet', String(CFG.det_size));
   modeVis();
   $('#lnkSheet').href = CFG.sheet_url || '#';
+  $('#photoDir').textContent = CFG.photo_dir || '-';
+  $('#emoHint').textContent = STATUS.emotion_ready ? '✅ โมเดลอารมณ์พร้อมใช้งาน · เป็นการประเมินจากสีหน้าเท่านั้น' : '⏳ ยังไม่มีโมเดลอารมณ์ (ระบบกำลังดาวน์โหลด ต้องใช้อินเทอร์เน็ตครั้งแรก)';
   const s = STATUS.sheet || {};
   $('#sheetStatus').innerHTML = `📬 ส่งแล้ว ${s.sent || 0} · รอส่ง ${s.pending || 0} · ล้มเหลว ${s.failed || 0}${s.last_error ? `<br>⚠️ ${esc(s.last_error)}` : ''}`;
   const sy = STATUS.sync || {};
@@ -622,9 +683,9 @@ function fillSettings() {
 }
 function segSet(id, v) { $$(id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
 function segGet(id) { return $(id + ' button.on')?.dataset.v; }
-['#sDriveMode', '#sCamMode', '#sModel', '#sDet'].forEach(id => $$(id + ' button').forEach(b => b.onclick = () => { segSet(id, b.dataset.v); modeVis(); }));
+['#sImportMode', '#sCamMode', '#sModel', '#sDet'].forEach(id => $$(id + ' button').forEach(b => b.onclick = () => { segSet(id, b.dataset.v); modeVis(); }));
 function modeVis() {
-  const m = segGet('#sDriveMode'), c = segGet('#sCamMode');
+  const m = segGet('#sImportMode'), c = segGet('#sCamMode');
   $$('[data-mode]').forEach(el => el.classList.toggle('hidden', !el.dataset.mode.split(' ').includes(m)));
   $$('[data-cam]').forEach(el => el.classList.toggle('hidden', el.dataset.cam !== c));
 }
@@ -635,7 +696,7 @@ function collectSettings() {
     const k = el.dataset.k;
     b[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.type === 'range') ? Number(el.value) : el.value;
   });
-  b.drive_mode = segGet('#sDriveMode'); b.camera_mode = segGet('#sCamMode'); b.rec_model = segGet('#sModel'); b.det_size = Number(segGet('#sDet'));
+  b.import_mode = segGet('#sImportMode'); b.camera_mode = segGet('#sCamMode'); b.rec_model = segGet('#sModel'); b.det_size = Number(segGet('#sDet'));
   return b;
 }
 async function saveSettings(quiet) {
@@ -650,11 +711,48 @@ async function startSync(download) {
   if (PAGE === 'settings') await saveSettings(true);
   const r = await api.post('/api/sync?download=' + download);
   if (!r.ok) toast('⏳', r.message, '', 'warn');
-  else toast('🚀', 'เริ่มซิงก์ข้อมูล', 'ดูความคืบหน้าที่ ⚙️ ตั้งค่า', 'ok');
+  else toast(download ? '☁️' : '🔄', download ? 'เริ่มนำเข้ารูปจาก Google Drive' : 'เริ่มสแกนโฟลเดอร์รูป', 'ดูความคืบหน้าที่ ⚙️ ตั้งค่า', 'ok');
 }
-$('#btnSync').onclick = () => startSync(true);
-$('#btnSync2').onclick = () => startSync(true);
-$('#btnReenroll').onclick = () => startSync(false);
+$('#btnSync').onclick = () => startSync(false);
+$('#btnSync2').onclick = () => startSync(false);
+$('#btnImport').onclick = () => startSync(true);
+$('#btnOpenFolder').onclick = async () => {
+  const r = await api.post('/api/photos/open');
+  r.ok ? toast('📂', 'เปิดโฟลเดอร์แล้ว', esc(r.path), 'ok') : toast('📂', 'ตำแหน่งโฟลเดอร์', esc(r.path), 'warn', 9000);
+};
+$('#btnUpload').onclick = () => uploadDialog();
+$('#btnUpload2').onclick = () => uploadDialog();
+async function uploadDialog(pid) {
+  const p = PERSONS.find(x => x.pid === pid);
+  const depts = [...new Set(PERSONS.map(x => x.dept).filter(Boolean))];
+  const body = `<p class="small muted" style="margin-top:0">รูปจะถูกบันทึกลงโฟลเดอร์ต้นฉบับในเครื่อง แล้ววิเคราะห์ทันที 🧠 · ใช้รูปหน้าตรง ชัด เห็นใบหน้าเต็ม</p>
+    <div class="field"><label>ชื่อ-สกุล (ตามรูปแบบไฟล์ เช่น 0301นางสาวใจดี  มีสุข)</label><input type="text" id="upName" value="${esc(p ? (p.code || '') + p.name : '')}"></div>
+    <div class="field"><label>กลุ่มสาระ/ฝ่าย (= โฟลเดอร์ย่อย)</label><input type="text" id="upDept" list="upDepts" value="${esc(p ? p.dept : '')}">
+      <datalist id="upDepts">${depts.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
+    <div class="drop" id="upDrop" style="padding:22px">🖼️ ลากรูปมาวาง หรือคลิกเพื่อเลือก (เลือกได้หลายรูป)<input type="file" id="upFile" accept="image/*" multiple hidden></div>
+    <div id="upList" class="small" style="margin-top:8px"></div>`;
+  const pr = modal(p ? `📤 เพิ่มรูปของ ${esc(p.name)}` : '📤 เพิ่มรูปบุคลากร', body,
+    [{label:'ปิด', cls:'ghost', value:null}, {label:'💾 บันทึกรูป', cls:'pri', value:'ok', keep: true}]);
+  const bg = modal.last; let files = [];
+  const show = () => $('#upList', bg).innerHTML = files.map(f => `📄 ${esc(f.name)}`).join('<br>');
+  const dz = $('#upDrop', bg), fi = $('#upFile', bg);
+  dz.onclick = () => fi.click(); fi.onchange = () => { files = [...fi.files]; show(); };
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); }; dz.ondragleave = () => dz.classList.remove('over');
+  dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); files = [...e.dataTransfer.files].filter(f => f.type.startsWith('image/')); show(); };
+  const okBtn = [...bg.querySelectorAll('button')].find(b => b.textContent.includes('บันทึกรูป'));
+  okBtn.onclick = async () => {
+    const name = $('#upName', bg).value.trim(), dept = $('#upDept', bg).value.trim();
+    if (!name || !files.length) { toast('✍️', 'กรุณาใส่ชื่อและเลือกรูป', '', 'warn'); return; }
+    okBtn.disabled = true; let ok = 0;
+    for (const f of files) {
+      const r = await (await authFetch(`/api/photos/upload?name=${encodeURIComponent(name)}&dept=${encodeURIComponent(dept)}`, {method: 'POST', body: f})).json();
+      if (r.ok) ok++; else toast('😶', esc(f.name), esc(r.message || r.detail || 'ผิดพลาด'), 'err', 7000);
+    }
+    okBtn.disabled = false;
+    if (ok) { toast('🎉', `บันทึกรูปแล้ว ${ok} รูป`, 'กำลังวิเคราะห์ใบหน้า ...', 'ok'); bg._close(null); }
+  };
+  await pr;
+}
 $('#btnScanCam').onclick = async () => { toast('🔍', 'กำลังค้นหากล้อง ...'); const r = await api.get('/api/cameras');
   toast(r.cameras.length ? '📷' : '😢', r.cameras.length ? `พบกล้องหมายเลข ${r.cameras.join(', ')}` : 'ไม่พบกล้อง USB', '', r.cameras.length ? 'ok' : 'warn'); };
 $('#btnSheetTest').onclick = async () => { await saveSettings(true); const r = await api.post('/api/sheet/test');
@@ -679,6 +777,7 @@ document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').c
 
 /* ================================================================== boot */
 (async function boot() {
+  await loadSession();
   try { await refreshStatus(); } catch (e) { toast('❌', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', esc(e.message), 'err'); }
   connectWS();
   loadToday().catch(() => {});
@@ -686,3 +785,176 @@ document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').c
   const [g, e] = greeting();
   setTimeout(() => toast(e, `${g}ค่ะ 😊`, 'ระบบ Face PWK intelligent พร้อมทำงาน', 'ok'), 600);
 })();
+
+/* ================================================================== PWK Admin Standard: เข้าสู่ระบบ / บัญชีผู้ใช้ */
+let ME = null, SETUP_NEEDED = false;
+const ROLE_TH = {staff: 'เจ้าหน้าที่', head: 'หัวหน้ากลุ่ม', admin: 'ผู้ดูแลระบบ'};
+const PASSWORD_RULE = '8–64 ตัวอักษร มีทั้งตัวอักษรภาษาอังกฤษและตัวเลข ไม่มีช่องว่าง';
+function passwordProblem(pw) {
+  if (pw.length < 8 || pw.length > 64) return 'รหัสผ่านต้องมีความยาว 8–64 ตัวอักษร';
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return 'รหัสผ่านต้องมีทั้งตัวอักษรภาษาอังกฤษและตัวเลข';
+  if (/\s/.test(pw)) return 'รหัสผ่านต้องไม่มีช่องว่าง';
+  return '';
+}
+async function loadSession() {
+  try { const s = await (await fetch('/api/auth/session', {credentials: 'same-origin'})).json(); ME = s.user; SETUP_NEEDED = s.setup_needed; }
+  catch { ME = null; }
+  renderUserBox();
+}
+function renderUserBox() {
+  const box = $('#userBox'); if (!box) return;
+  box.innerHTML = ME
+    ? `<span class="chip ub-who" title="${esc(ME.username)}">${ME.is_owner ? '👑' : '👤'} <b>${esc(ME.display_name)}</b> <small>${ME.is_owner ? 'Admin424' : ROLE_TH[ME.role]}</small></span>
+       <button class="icon-btn" data-ub="pw" title="เปลี่ยนรหัสผ่าน">🔑</button><button class="icon-btn" data-ub="out" title="ออกจากระบบ">🚪</button>`
+    : `<button class="btn ghost ub-login" data-ub="in">🔐 เข้าสู่ระบบ</button>`;
+}
+document.addEventListener('click', async e => {
+  const a = e.target.closest('[data-ub]')?.dataset.ub; if (!a) return;
+  if (a === 'in') loginDialog();
+  if (a === 'pw') changePassword();
+  if (a === 'out') { await fetch('/api/auth/logout', {method: 'POST', credentials: 'same-origin'}); ME = null; renderUserBox(); showPage('live'); toast('🚪', 'ออกจากระบบแล้ว'); }
+});
+/** หน้าต่างกรอกฟอร์มที่ตรวจข้อมูลก่อนปิด: check(root) คืนข้อความผิดพลาด หรือ '' เมื่อสำเร็จ */
+function formModal(title, body, okLabel, check, focus) {
+  return new Promise(res => {
+    const p = modal(title, `<form class="auth-form" novalidate>${body}<div class="auth-err" role="alert"></div></form>`,
+      [{label: 'ยกเลิก', cls: 'ghost', value: false}, {label: okLabel, cls: 'pri', value: 'ok'}], 'dialog auth');
+    const bg = modal.last, form = bg.querySelector('form'), err = bg.querySelector('.auth-err');
+    const okBtn = [...bg.querySelectorAll('.mf .btn')].pop();
+    const submit = async ev => {
+      ev?.preventDefault(); err.textContent = ''; okBtn.disabled = true;
+      let m = ''; try { m = await check(bg); } catch (x) { m = x.message; }
+      okBtn.disabled = false;
+      if (m) { err.textContent = '⚠️ ' + m; form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake'); return; }
+      bg._close(true);
+    };
+    okBtn.onclick = submit; form.onsubmit = submit;
+    form.addEventListener('keydown', ev => { if (ev.key === 'Enter') submit(ev); });
+    p.then(v => res(v === true));
+    setTimeout(() => bg.querySelector(focus || 'input')?.focus(), 30);
+  });
+}
+const pwInput = (id, label, ac) => `<label for="${id}">${label}</label><div class="pw"><input id="${id}" type="password" autocomplete="${ac}" maxlength="64"><button type="button" class="eye" tabindex="-1" title="แสดง/ซ่อนรหัสผ่าน">👁️</button></div>`;
+document.addEventListener('click', e => {
+  const b = e.target.closest('.auth .eye'); if (!b) return;
+  const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? '👁️' : '🙈';
+});
+let loginOpen = null;
+async function loginDialog(message = '') {
+  if (loginOpen) return loginOpen;
+  loginOpen = (async () => {
+    await loadSession();
+    if (ME) return true;
+    if (SETUP_NEEDED) {
+      const ok = await formModal('🛡️ ตั้งค่าครั้งแรก — บัญชีผู้ดูแลหลัก',
+        `<p class="small muted" style="margin-top:0">ตามมาตรฐาน PWK Admin Standard บัญชีผู้ดูแลหลักใช้ชื่อผู้ใช้ <b>Admin424</b> (ลบ/ระงับไม่ได้) กรุณาตั้งรหัสผ่าน</p>
+         <label>ชื่อผู้ใช้ (Username)</label><input value="Admin424" disabled>
+         ${pwInput('suPw', `รหัสผ่าน (Password) <span class="hint">${PASSWORD_RULE}</span>`, 'new-password')}${pwInput('suPw2', 'ยืนยันรหัสผ่าน', 'new-password')}`,
+        '✅ สร้างบัญชีผู้ดูแลหลัก', async bg => {
+          const pw = bg.querySelector('#suPw').value;
+          const m = passwordProblem(pw) || (pw !== bg.querySelector('#suPw2').value ? 'ยืนยันรหัสผ่านไม่ตรงกัน' : '');
+          if (m) return m;
+          const r = await fetch('/api/auth/setup', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})});
+          if (!r.ok) return await errText(r);
+          const l = await fetch('/api/auth/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: 'Admin424', password: pw})});
+          return l.ok ? '' : await errText(l);
+        });
+      await loadSession();
+      if (ok) toast('👑', 'สร้างบัญชีผู้ดูแลหลัก Admin424 แล้ว', 'เพิ่มบัญชีทีมงานได้ที่ ⚙️ ตั้งค่า', 'ok');
+      return ok && !!ME;
+    }
+    const last = localStorage.getItem('last_username') || '';
+    const ok = await formModal('🔐 เข้าสู่ระบบ',
+      `<p class="small muted" style="margin-top:0">${esc(message || 'สำหรับผู้ดูแลระบบและทีมงาน · หน้าสแกนสดใช้งานได้โดยไม่ต้องเข้าสู่ระบบ')}</p>
+       <label for="lgUser">👤 ชื่อผู้ใช้ (Username)</label><input id="lgUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="กรอกชื่อผู้ใช้" value="${esc(last)}">
+       ${pwInput('lgPw', '🔒 รหัสผ่าน (Password)', 'current-password')}
+       <p class="small muted auth-std">💡 ลืมรหัสผ่าน ติดต่อผู้ดูแลระบบ · 🛡️ PWK Admin Standard · ผิดหลายครั้งระงับชั่วคราว</p>`,
+      '➡️ เข้าสู่ระบบ', async bg => {
+        const username = bg.querySelector('#lgUser').value.trim(), password = bg.querySelector('#lgPw').value;
+        if (!username) return 'กรุณากรอกชื่อผู้ใช้';
+        if (!password) return 'กรุณากรอกรหัสผ่าน';
+        const r = await fetch('/api/auth/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username, password})});
+        if (!r.ok) { bg.querySelector('#lgPw').select(); return await errText(r); }
+        localStorage.setItem('last_username', username);
+        return '';
+      }, last ? '#lgPw' : '#lgUser');
+    await loadSession();
+    if (ok && ME) toast(ME.is_owner ? '👑' : '👋', `ยินดีต้อนรับ ${ME.display_name}`, '', 'ok');
+    return ok && !!ME;
+  })();
+  try { return await loginOpen; } finally { loginOpen = null; }
+}
+async function changePassword() {
+  const ok = await formModal('🔑 เปลี่ยนรหัสผ่านของฉัน',
+    `<p class="small muted" style="margin-top:0">บัญชี <b>${esc(ME.is_owner ? 'Admin424' : ME.username)}</b> · รหัสผ่านใหม่ ${PASSWORD_RULE}</p>
+     ${pwInput('cpCur', 'รหัสผ่านปัจจุบัน', 'current-password')}${pwInput('cpNew', 'รหัสผ่านใหม่', 'new-password')}${pwInput('cpNew2', 'ยืนยันรหัสผ่านใหม่', 'new-password')}`,
+    '💾 บันทึกรหัสผ่านใหม่', async bg => {
+      const cur = bg.querySelector('#cpCur').value, pw = bg.querySelector('#cpNew').value;
+      if (!cur) return 'กรุณากรอกรหัสผ่านปัจจุบัน';
+      const m = passwordProblem(pw) || (pw !== bg.querySelector('#cpNew2').value ? 'ยืนยันรหัสผ่านใหม่ไม่ตรงกัน' : '');
+      if (m) return m;
+      await api.post('/api/auth/password', {current: cur, password: pw}); return '';
+    });
+  if (ok) toast('✅', 'เปลี่ยนรหัสผ่านแล้ว', 'เครื่องอื่นที่ใช้บัญชีนี้ถูกออกจากระบบ', 'ok');
+}
+let USERS = [];
+async function loadUsers() {
+  const card = $('#usersCard'); if (!card) return;
+  card.classList.toggle('hidden', ME?.role !== 'admin');
+  if (ME?.role !== 'admin') return;
+  USERS = await api.get('/api/auth/users');
+  $('#usersBody').innerHTML = USERS.map(u => {
+    const name = esc(u.is_owner ? 'Admin424' : u.username);
+    const acts = u.is_owner
+      ? (u.id === ME.id ? `<button class="btn sm" data-ua="edit">✏️</button> <button class="btn sm" data-ua="mypw">🔑 เปลี่ยนรหัสผ่าน</button>` : '<span class="small muted">🔒 บัญชีผู้ดูแลหลัก</span>')
+      : `<button class="btn sm" data-ua="edit" title="แก้ไข">✏️</button> <button class="btn sm" data-ua="pw" title="ตั้งรหัสผ่านใหม่">🔑</button>
+         ${u.id === ME.id ? '' : `<button class="btn sm" data-ua="toggle">${u.active ? '⏸️ ระงับ' : '▶️ เปิดใช้'}</button> <button class="btn sm danger" data-ua="del" title="ลบ">🗑️</button>`}`;
+    return `<tr data-id="${u.id}" class="${u.active ? '' : 'off'}"><td>${u.is_owner ? '👑 ' : ''}<b>${name}</b>${u.id === ME.id ? ' <span class="small muted">(คุณ)</span>' : ''}</td>
+      <td>${esc(u.display_name)}</td><td>${ROLE_TH[u.role]}</td><td>${u.active ? '🟢 ใช้งาน' : '⏸️ ระงับ'}</td>
+      <td class="small">${u.last_login_at ? new Date(u.last_login_at).toLocaleString('th-TH', {dateStyle: 'medium', timeStyle: 'short'}) : '—'}</td><td class="nowrap">${acts}</td></tr>`;
+  }).join('');
+}
+function userForm(u) {
+  const roles = Object.entries(ROLE_TH).map(([k, v]) => `<option value="${k}" ${u?.role === k ? 'selected' : ''}>${v}</option>`).join('');
+  return `${u ? `<p class="small muted" style="margin-top:0">ชื่อผู้ใช้: <b>${esc(u.is_owner ? 'Admin424' : u.username)}</b></p>`
+      : `<label for="ufUser">ชื่อผู้ใช้ (Username) <span class="hint">ภาษาอังกฤษ ตัวเลข . _ - (3–40 ตัว)</span></label><input id="ufUser" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="off">`}
+    <label for="ufName">ชื่อที่แสดง</label><input id="ufName" maxlength="120" value="${esc(u?.display_name || '')}">
+    <label for="ufRole">บทบาท</label><select id="ufRole" ${u?.is_owner ? 'disabled' : ''}>${roles}</select>
+    ${u ? '' : pwInput('ufPw', `รหัสผ่าน (Password) <span class="hint">${PASSWORD_RULE}</span>`, 'new-password') + pwInput('ufPw2', 'ยืนยันรหัสผ่าน', 'new-password')}`;
+}
+const pwPair = (bg, a, b) => { const pw = bg.querySelector(a).value; return passwordProblem(pw) || (pw !== bg.querySelector(b).value ? 'ยืนยันรหัสผ่านไม่ตรงกัน' : ''); };
+document.addEventListener('click', async e => {
+  if (e.target.closest('#btnUserAdd')) {
+    const ok = await formModal('➕ เพิ่มบัญชีผู้ใช้/ทีมงาน', userForm(null), '✅ สร้างบัญชี', async bg => {
+      const username = bg.querySelector('#ufUser').value.trim();
+      if (!/^[A-Za-z0-9_.-]{3,40}$/.test(username)) return 'ชื่อผู้ใช้ต้องเป็นภาษาอังกฤษ ตัวเลข หรือ . _ - ยาว 3–40 ตัวอักษร';
+      const m = pwPair(bg, '#ufPw', '#ufPw2'); if (m) return m;
+      await api.post('/api/auth/users', {username, display_name: bg.querySelector('#ufName').value.trim(), role: bg.querySelector('#ufRole').value, password: bg.querySelector('#ufPw').value});
+      return '';
+    });
+    if (ok) { toast('✅', 'สร้างบัญชีแล้ว', '', 'ok'); loadUsers(); }
+    return;
+  }
+  const act = e.target.closest('[data-ua]')?.dataset.ua; if (!act) return;
+  const u = USERS.find(x => x.id === Number(e.target.closest('tr').dataset.id));
+  const name = esc(u.is_owner ? 'Admin424' : u.username);
+  try {
+    if (act === 'mypw') return changePassword();
+    if (act === 'edit' && await formModal(`✏️ แก้ไขบัญชี ${name}`, userForm(u), '💾 บันทึก', async bg => {
+      await api.patch(`/api/auth/users/${u.id}`, {display_name: bg.querySelector('#ufName').value.trim(), ...(u.is_owner ? {} : {role: bg.querySelector('#ufRole').value})}); return '';
+    }, '#ufName')) toast('💾', 'บันทึกแล้ว');
+    if (act === 'pw' && await formModal(`🔑 ตั้งรหัสผ่านใหม่ให้ ${name}`,
+      `<p class="small muted" style="margin-top:0">${PASSWORD_RULE} · ผู้ใช้จะถูกออกจากระบบทุกเครื่อง แจ้งรหัสผ่านใหม่ให้ผู้ใช้โดยตรง</p>${pwInput('rpPw', 'รหัสผ่านใหม่', 'new-password')}${pwInput('rpPw2', 'ยืนยันรหัสผ่านใหม่', 'new-password')}`,
+      '🔑 ตั้งรหัสผ่าน', async bg => { const m = pwPair(bg, '#rpPw', '#rpPw2'); if (m) return m; await api.post(`/api/auth/users/${u.id}/password`, {password: bg.querySelector('#rpPw').value}); return ''; }))
+      toast('✅', 'ตั้งรหัสผ่านใหม่แล้ว', '', 'ok');
+    if (act === 'toggle') {
+      if (u.active && !(await confirmBox('⏸️', `ระงับบัญชี ${name}?`, 'ผู้ใช้จะถูกออกจากระบบทันที เปิดใช้ใหม่ได้ภายหลัง', 'ระงับ', true))) return;
+      await api.patch(`/api/auth/users/${u.id}`, {active: !u.active}); toast(u.active ? '⏸️' : '▶️', u.active ? 'ระงับบัญชีแล้ว' : 'เปิดใช้บัญชีแล้ว');
+    }
+    if (act === 'del') {
+      if (!(await confirmBox('🗑️', `ลบบัญชี ${name}?`, `${esc(u.display_name)} จะเข้าสู่ระบบไม่ได้อีก (ประวัติการใช้งานเดิมยังอยู่)`, 'ลบบัญชี', true))) return;
+      await api.del(`/api/auth/users/${u.id}`); toast('🗑️', 'ลบบัญชีแล้ว');
+    }
+  } catch (x) { toast('❌', 'ดำเนินการไม่สำเร็จ', esc(x.message), 'err'); }
+  loadUsers();
+});

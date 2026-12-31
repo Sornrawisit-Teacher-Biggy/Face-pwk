@@ -1,11 +1,13 @@
-"""Pull staff photos from Google Drive into a local cache.
+"""Staff photo sources.
 
-Three sources are supported (chosen in Settings):
-  * apps_script : a Google Apps Script Web App (apps_script/Code.gs) that lists the
-                  folder tree with the owner's permissions - works for private folders
-                  and also writes entry logs to the Google Sheet.
-  * public      : a folder shared as "anyone with the link" - no setup needed.
-  * local       : a folder already synced to this PC (e.g. Google Drive for Desktop).
+The system always reads photos from a LOCAL folder (default: <app>/staff_photos).
+Google Drive is only used to IMPORT new/changed photos into that folder, so nothing
+is downloaded again on every start or sync.
+
+Import methods (Settings):
+  * public      : a Drive folder shared as "anyone with the link" - no setup needed.
+  * apps_script : a Google Apps Script Web App (apps_script/Code.gs) - works for private
+                  folders and also writes entry logs to the Google Sheet.
 """
 from __future__ import annotations
 
@@ -138,21 +140,26 @@ class LocalFolderSource:
         if not os.path.isdir(self.root):
             raise RuntimeError(f"ไม่พบโฟลเดอร์ {self.root}")
         out = []
-        for dirpath, _, files in os.walk(self.root):
+        for dirpath, dirs, files in os.walk(self.root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
             rel = os.path.relpath(dirpath, self.root)
             parts = [] if rel == "." else re.split(r"[\\/]", rel)
             for fn in files:
                 if fn.lower().endswith(IMAGE_EXT):
                     p = os.path.join(dirpath, fn)
                     st = os.stat(p)
-                    out.append(RemoteFile(id="local:" + os.path.relpath(p, self.root),
+                    out.append(RemoteFile(id="local:" + os.path.relpath(p, self.root).replace("\\", "/"),
                                           name=fn, path=parts, modified=str(int(st.st_mtime)),
                                           size=st.st_size))
         return out
 
     def fetch(self, f: RemoteFile) -> bytes:
-        with open(os.path.join(self.root, f.id[len("local:"):]), "rb") as fh:
+        with open(local_path(self.root, f.id), "rb") as fh:
             return fh.read()
+
+
+def local_path(root: str, fid: str) -> str:
+    return os.path.join(root, *fid[len("local:"):].split("/"))
 
 
 def fetch_public(file_id: str, size: int = 1600) -> bytes:
@@ -172,16 +179,170 @@ def fetch_public(file_id: str, size: int = 1600) -> bytes:
     raise RuntimeError(f"ดาวน์โหลดไม่สำเร็จ ({last})")
 
 
-def make_source(cfg: dict):
-    mode = cfg.get("drive_mode", "public")
+def make_drive_source(cfg: dict):
+    """Source used by "import from Google Drive"."""
+    mode = cfg.get("import_mode", "public")
     folder = folder_id_from_url(cfg.get("drive_folder", ""))
+    if not folder:
+        raise RuntimeError("ยังไม่ได้ใส่ลิงก์โฟลเดอร์ Google Drive")
     if mode == "apps_script":
         if not cfg.get("apps_script_url"):
             raise RuntimeError("ยังไม่ได้ใส่ URL ของ Apps Script ในหน้าตั้งค่า")
         return AppsScriptSource(cfg["apps_script_url"], cfg.get("apps_script_token", ""), folder)
-    if mode == "local":
-        return LocalFolderSource(cfg.get("local_folder", ""))
     return PublicFolderSource(folder)
+
+
+# --------------------------------------------------------------------------- local folder
+_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_name(name: str) -> str:
+    name = _BAD.sub("_", name).strip().rstrip(".")
+    return name or "photo"
+
+
+def scan_local(root: str) -> list[dict]:
+    """Photos in the local master folder, as items for Gallery.enroll_from_cache.
+    Only os.stat is used here, so scanning hundreds of photos takes milliseconds."""
+    if not root:
+        raise RuntimeError("ยังไม่ได้กำหนดโฟลเดอร์รูปต้นฉบับ")
+    os.makedirs(root, exist_ok=True)
+    out = []
+    for f in LocalFolderSource(root).list_files():
+        out.append({"id": f.id, "name": f.name, "path": f.path, "key": f.key(),
+                    "local": local_path(root, f.id)})
+    return out
+
+
+def _ext_for(data: bytes) -> str:
+    if data[:4] == b"\x89PNG":
+        return ".png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ".jpg"
+
+
+def import_to_local(source, root: str, progress, old_cache: "PhotoCache | None" = None,
+                    workers: int = 8) -> dict:
+    """Copy NEW or CHANGED Drive photos into the local master folder (keeps the folder tree).
+    Files already imported (same Drive id + modified time) or already present are skipped."""
+    os.makedirs(root, exist_ok=True)
+    state_path = os.path.join(root, ".drive_import.json")
+    state = {}
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, encoding="utf-8") as fh:
+                state = json.load(fh)
+        except Exception:
+            state = {}
+    progress(phase="list", message="📂 กำลังอ่านรายชื่อไฟล์จาก Google Drive ...")
+    files = [f for f in source.list_files()
+             if f.name.lower().endswith(IMAGE_EXT) or f.mime.startswith("image/") or "." not in f.name[-6:]]
+    todo, skipped = [], 0
+    for f in files:
+        rel = "/".join([safe_name(p) for p in f.path] + [safe_name(f.name)])
+        prev = state.get(f.id)
+        if prev and os.path.exists(local_path(root, "local:" + prev["rel"])) and prev.get("modified", "") == f.modified:
+            skipped += 1
+            continue
+        if not prev and os.path.exists(local_path(root, "local:" + rel)):
+            state[f.id] = {"rel": rel, "modified": f.modified}
+            skipped += 1
+            continue
+        todo.append((f, rel))
+    progress(phase="download", total=len(todo), done=0,
+             message=f"⬇️ Drive มี {len(files)} รูป · มีในเครื่องแล้ว {skipped} · ต้องนำเข้าใหม่ {len(todo)}")
+    errors, done, t0 = [], 0, time.time()
+    lock = threading.Lock()
+    moved = {}            # drive id -> new local id (lets the gallery keep old embeddings)
+
+    def job(f: RemoteFile, rel: str):
+        data = None
+        old = (old_cache.manifest.get(f.id) if old_cache else None) or {}
+        if old.get("local") and os.path.exists(old["local"]) and old.get("modified", "") == f.modified:
+            with open(old["local"], "rb") as fh:           # reuse an earlier download
+                data = fh.read()
+        if data is None:
+            data = source.fetch(f)
+        if not rel.lower().endswith(IMAGE_EXT):
+            rel += _ext_for(data)
+        dst = local_path(root, "local:" + rel)
+        os.makedirs(os.path.dirname(dst) or root, exist_ok=True)
+        with open(dst + ".part", "wb") as fh:
+            fh.write(data)
+        os.replace(dst + ".part", dst)
+        return rel
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = {ex.submit(job, f, rel): f for f, rel in todo}
+        for fut in as_completed(futs):
+            f = futs[fut]
+            done += 1
+            try:
+                rel = fut.result()
+                with lock:
+                    state[f.id] = {"rel": rel, "modified": f.modified}
+                    moved[f.id] = "local:" + rel
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{f.name}: {e}")
+            rate = done / max(time.time() - t0, 1e-3)
+            progress(done=done, message=f"⬇️ นำเข้า {done}/{len(todo)} · {rate:.1f} รูป/วินาที")
+    with open(state_path, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=1)
+    return {"remote": len(files), "imported": len(todo) - len(errors), "skipped": skipped,
+            "errors": errors, "moved": moved}
+
+
+def migrate_cache(cache: "PhotoCache", root: str) -> dict:
+    """v1.0 kept Drive photos in data/photos under opaque names. Copy them once into the
+    readable local master folder (dept folder / person name) so nothing is downloaded again."""
+    moved = {}
+    for it in cache.items():
+        src = it["local"]
+        name = it.get("name") or os.path.basename(src)
+        if not name.lower().endswith(IMAGE_EXT):
+            name += os.path.splitext(src)[1] or ".jpg"
+        rel = "/".join([safe_name(p) for p in it.get("path", [])] + [safe_name(name)])
+        dst = local_path(root, "local:" + rel)
+        if not os.path.exists(dst):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(src, "rb") as a, open(dst, "wb") as b:
+                b.write(a.read())
+        moved[it["id"]] = "local:" + rel
+    return moved
+
+
+PHOTO_README = """Face PWK intelligent - โฟลเดอร์รูปต้นฉบับใบหน้าครูและบุคลากร
+================================================================
+ระบบอ่านรูปจากโฟลเดอร์นี้โดยตรง (ไม่ต้องดาวน์โหลดจาก Google Drive ทุกครั้ง)
+
+วิธีตั้งชื่อ
+  - 1 โฟลเดอร์ย่อย = 1 กลุ่มสาระ/ฝ่าย   เช่น  03คณิต\
+  - ชื่อไฟล์ = ชื่อ-สกุล (มีรหัสนำหน้าได้)  เช่น  0301นางสาวใจดี  มีสุข.jpg
+  - คนเดียวกันหลายรูป ให้เติม (2) (3) ท้ายชื่อ  เช่น  0301นางสาวใจดี  มีสุข (2).jpg
+    (ยิ่งมีหลายมุม/หลายแสง ระบบยิ่งแม่น)
+
+เพิ่ม/แก้/ลบรูปแล้ว กด "🔄 สแกนโฟลเดอร์" ในหน้าตั้งค่า หรือรอระบบสแกนอัตโนมัติ
+ระบบจะวิเคราะห์เฉพาะรูปที่เปลี่ยน รูปเดิมไม่ต้องคำนวณใหม่
+"""
+
+
+def ensure_photo_dir(root: str):
+    os.makedirs(root, exist_ok=True)
+    rd = os.path.join(root, "อ่านก่อน README.txt")
+    if not os.path.exists(rd):
+        try:
+            with open(rd, "w", encoding="utf-8-sig") as fh:
+                fh.write(PHOTO_README)
+        except OSError:
+            pass
+
+
+def has_photos(root: str) -> bool:
+    for _, dirs, files in os.walk(root):
+        if any(f.lower().endswith(IMAGE_EXT) for f in files):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- sync

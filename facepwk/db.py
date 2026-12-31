@@ -49,6 +49,10 @@ class DB:
         with self.lock:
             self.conn.executescript(SCHEMA)
             self.conn.execute("PRAGMA journal_mode=WAL")
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
+            if "emotion" not in cols:     # added in v1.1 (mood at entry)
+                self.conn.execute("ALTER TABLE events ADD COLUMN emotion TEXT")
+                self.conn.execute("ALTER TABLE events ADD COLUMN happy INTEGER")
             self.conn.commit()
 
     def q(self, sql, args=()):
@@ -62,18 +66,19 @@ class DB:
             return cur.lastrowid
 
     # ------------------------------------------------------------------ events
-    def add_event(self, pid, name, dept, score, snapshot, camera="", manual=False, ts=None) -> dict:
+    def add_event(self, pid, name, dept, score, snapshot, camera="", manual=False, ts=None,
+                  emotion="", happy=None) -> dict:
         ts = ts or time.time()
         day = day_of(ts)
         ct = self.q("SELECT COUNT(*) c FROM events WHERE pid=? AND day=?", (pid, day))[0]["c"] + 1
         tt = self.q("SELECT COUNT(*) c FROM events WHERE pid=?", (pid,))[0]["c"] + 1
         first_of_day = self.q("SELECT COUNT(*) c FROM events WHERE day=?", (day,))[0]["c"] == 0
-        eid = self.x("INSERT INTO events(ts,day,pid,name,dept,score,snapshot,camera,count_today,count_total,manual)"
-                     " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                     (ts, day, pid, name, dept, score, snapshot, camera, ct, tt, int(manual)))
+        eid = self.x("INSERT INTO events(ts,day,pid,name,dept,score,snapshot,camera,count_today,count_total,manual,"
+                     "emotion,happy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (ts, day, pid, name, dept, score, snapshot, camera, ct, tt, int(manual), emotion or "", happy))
         return {"id": eid, "ts": ts, "day": day, "pid": pid, "name": name, "dept": dept,
                 "score": score, "snapshot": snapshot, "count_today": ct, "count_total": tt,
-                "first_of_day": first_of_day, "manual": manual}
+                "first_of_day": first_of_day, "manual": manual, "emotion": emotion or "", "happy": happy}
 
     def delete_event(self, eid: int):
         self.x("DELETE FROM events WHERE id=?", (eid,))
@@ -136,10 +141,14 @@ class DB:
         total = self.q("SELECT COUNT(*) n FROM events")[0]["n"]
         first = self.q("SELECT * FROM events WHERE day=? ORDER BY ts ASC LIMIT 1", (day,))
         peak = max(range(24), key=lambda h: hourly[h]) if any(hourly) else None
+        moods = self.q("SELECT emotion, COUNT(*) n FROM events WHERE day=? AND emotion<>'' "
+                       "GROUP BY emotion ORDER BY n DESC", (day,))
+        hp = self.q("SELECT AVG(happy) a FROM events WHERE day=? AND happy IS NOT NULL", (day,))[0]["a"]
         return {"day": day, "entries": today["n"], "unique": today["u"], "hourly": hourly,
                 "week": week, "depts": depts, "month_top": mtop, "unknowns": unk,
                 "all_time": total, "first": first[0] if first else None, "peak_hour": peak,
-                "people_today": self.counts_by_person(day=day)}
+                "people_today": self.counts_by_person(day=day),
+                "moods": moods, "happy_avg": round(hp) if hp is not None else None}
 
     # ------------------------------------------------------------------ outbox
     def outbox_add(self, payload: dict):

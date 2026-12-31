@@ -111,7 +111,10 @@ function ensureSheets_() {
   var ss = SpreadsheetApp.getActive();
   var log = ss.getSheetByName(LOG_SHEET) || ss.insertSheet(LOG_SHEET, 0);
   header_(log, ['รหัสเหตุการณ์', 'วันที่', 'เวลา', 'ชื่อ-สกุล', 'กลุ่มสาระ/ฝ่าย', 'ครั้งที่ (วันนี้)',
-                'ครั้งที่ (สะสม)', 'ความมั่นใจ', 'ห้อง', 'บันทึกโดย']);
+                'ครั้งที่ (สะสม)', 'ความมั่นใจ', 'ห้อง', 'บันทึกโดย', 'อารมณ์ขณะเข้า']);
+  if (log.getRange(1, 11).getValue() === '') {   // sheets created by v1.0 get the new column
+    log.getRange(1, 11).setValue('อารมณ์ขณะเข้า').setBackground(ORANGE).setFontColor('#ffffff').setFontWeight('bold');
+  }
   var sum = ss.getSheetByName(SUM_SHEET) || ss.insertSheet(SUM_SHEET, 1);
   header_(sum, ['วันที่', 'ชื่อ-สกุล', 'กลุ่มสาระ/ฝ่าย', 'จำนวนครั้ง', 'เข้าครั้งแรก', 'เข้าล่าสุด']);
   var ros = ss.getSheetByName(ROSTER_SHEET) || ss.insertSheet(ROSTER_SHEET, 2);
@@ -132,7 +135,8 @@ function writeLogs_(events) {
   events.forEach(function (ev) {
     if (existing[String(ev.event_id)]) return;
     rows.push([ev.event_id, ev.date, ev.time, ev.name, ev.dept, ev.count_today, ev.count_total,
-               ev.score ? Math.round(ev.score * 100) + '%' : '-', ev.room || '', ev.manual ? 'ผู้ดูแล' : 'กล้อง AI']);
+               ev.score ? Math.round(ev.score * 100) + '%' : '-', ev.room || '', ev.manual ? 'ผู้ดูแล' : 'กล้อง AI',
+               ev.emotion || '-']);
   });
   if (rows.length) {
     s.log.getRange(s.log.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);

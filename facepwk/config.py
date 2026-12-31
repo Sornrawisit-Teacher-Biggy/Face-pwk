@@ -8,19 +8,21 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("FACEPWK_DATA", os.path.join(ROOT, "data"))
 MODEL_DIR = os.environ.get("FACEPWK_MODELS", os.path.join(DATA_DIR, "models"))
+DEFAULT_PHOTO_DIR = os.path.join(ROOT, "staff_photos")
 
 DEFAULTS = {
     "app_name": "Face PWK intelligent",
     "room_name": "ห้องกลุ่มงานบริหารทั่วไป",
-    # --- Google Drive / Sheet
-    "drive_mode": "public",              # public | apps_script | local
+    # --- staff photos: always read from a folder on this PC (master copy)
+    "local_folder": "",                  # "" = <app>/staff_photos
+    "auto_scan_minutes": 10,             # re-check the folder for new/changed photos (no download)
+    # --- Google Drive (optional, only to IMPORT photos into the local folder) / Sheet
+    "import_mode": "public",             # public | apps_script
     "drive_folder": "https://drive.google.com/drive/folders/1oQK9OuNovBTjzF1aJMWrm3NelRjfAy7O",
-    "local_folder": "",
     "apps_script_url": "",
     "apps_script_token": "",
     "sheet_url": "https://docs.google.com/spreadsheets/d/1sBMJDCqw2HdcyJsuw-vH6yY55z4aJJekEvrHWK_CmE4/edit",
     "sheet_logging": True,
-    "auto_sync_minutes": 0,              # 0 = manual only
     # --- camera
     "camera_mode": "server",             # server (OpenCV on this PC) | browser (webcam in the page)
     "camera_source": "0",                # webcam index or rtsp/http url
@@ -37,6 +39,7 @@ DEFAULTS = {
     "confirm_votes": 3,                  # consistent matches required before confirming
     "min_face": 56,                      # px, ignore smaller faces for recognition
     "min_sharpness": 25.0,
+    "emotion": True,                     # show mood (smiling / sad / stressed ...) while verifying
     "entry_gap_seconds": 120,            # person must be absent this long before a new entry counts
     "adaptive_learning": True,
     "save_unknowns": True,
@@ -65,6 +68,16 @@ class Config(dict):
                     self.update(json.load(fh))
             except Exception as e:  # noqa: BLE001
                 print("[config] cannot read config.json:", e)
+        # v1.0 -> v1.1: Drive is no longer the live source
+        old = self.pop("drive_mode", None)
+        if old == "apps_script":
+            self["import_mode"] = "apps_script"
+        self.pop("auto_sync_minutes", None)
+
+    @property
+    def photo_dir(self) -> str:
+        p = str(self.get("local_folder") or "").strip().strip('"')
+        return os.path.abspath(os.path.expanduser(p)) if p else DEFAULT_PHOTO_DIR
 
     def save(self):
         with _lock:
@@ -75,6 +88,7 @@ class Config(dict):
 
     def public(self) -> dict:
         d = dict(self)
+        d["photo_dir"] = self.photo_dir
         if d.get("apps_script_token"):
             d["apps_script_token"] = "••••" + d["apps_script_token"][-4:]
         return d
