@@ -48,7 +48,7 @@ DEFAULTS = {
     "det_thresh": 0.55,
     "match_threshold": 0.40,             # cosine similarity to accept a match
     "unknown_threshold": 0.28,           # below this the face is treated as a stranger
-    "auto_threshold": True,              # raise the threshold a little when thousands are enrolled
+    "auto_threshold": True,              # ask for a clearer winner when hundreds are enrolled
     "margin": 0.04,                      # best person must beat the 2nd best by this much
     "confirm_votes": 3,                  # consistent matches required before confirming
     "min_face": 56,                      # px, ignore smaller faces for recognition
