@@ -143,6 +143,9 @@ class AppState:
             n_imp = sum(res[k]["imported"] for k in ("import", "import_students") if k in res)
             if "import" in res or "import_students" in res:
                 extra = f" · นำเข้าจาก Drive ใหม่ {n_imp} รูป"
+                n_err = sum(len(res[k]["errors"]) for k in ("import", "import_students") if k in res)
+                if n_err:
+                    extra += f" · ⚠️ โหลดไม่สำเร็จ {n_err} รูป (กดนำเข้าอีกครั้งเพื่อโหลดเฉพาะที่ขาด)"
             msg = (f"✅ เสร็จ · รูป {len(items)} · วิเคราะห์ใหม่ {en['processed']} · "
                    f"ใช้ผลเดิม {len(items) - en['processed']}{extra} · ในระบบ {len(self.gallery.persons)} คน")
             self._progress(phase="done", message=msg)

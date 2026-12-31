@@ -184,6 +184,13 @@ function connectWS() {
 }
 function onResult(res) {
   lastRes = res; lastResAt = performance.now();
+  const g = res.guide, gEl = $('#hudGuide');       // advice for turning the camera over an assembly
+  gEl.hidden = !(g && g.faces >= 3);
+  if (!gEl.hidden) {
+    gEl.dataset.state = g.state;
+    gEl.textContent = {too_far: '🔍 ใบหน้าเล็กเกินไป ซูมหรือเข้าใกล้อีก', slow: '🐢 หมุนช้าลงหน่อย',
+      wait: `✋ รอสักครู่ เหลืออีก ${g.todo} คน`, ok: '✅ ครบแล้ว หมุนต่อได้'}[g.state] || '';
+  }
   $('#hudFps').textContent = `⚡ ${res.fps || 0} fps · ตรวจจับ ${res.det_ms ?? '-'} ms · จดจำ ${res.rec_ms ?? '-'} ms`;
   $('#hudFaces').textContent = `👤 ${res.faces.filter(f => !f.lost).length} ใบหน้า`;
 }

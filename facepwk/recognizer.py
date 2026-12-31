@@ -54,6 +54,9 @@ class Track:
         self.emo_va = (0.0, 0.0)
         self.emotion = None           # dict from describe_emotion
         self.last_emo = 0.0
+        self.fused = None             # quality-weighted sum of this face's embeddings (multi-frame)
+        self.fused_n = 0
+        self.near: set = set()        # ids of the faces right next to this one
         self.suspect = False          # another face was near: the box may now be on someone else
         self.last_emb = None          # latest face embedding (used to de-duplicate strangers)
         self.attended = None          # activity session id this face was checked into
@@ -65,6 +68,7 @@ class Track:
     def reset_identity(self):
         self.votes.clear()
         self.scores = {}
+        self.fused, self.fused_n = None, 0
         self.pid = self.candidate = None
         self.status = "verifying"
         self.score = 0.0
@@ -79,6 +83,17 @@ class Track:
         20-40 px per frame, faster than a smoothed box can follow."""
         dt = min(now - self.last_seen, 0.5)
         return self.raw + np.array([self.vel[0], self.vel[1], self.vel[0], self.vel[1]], np.float32) * dt
+
+    def fuse(self, emb, weight: float) -> np.ndarray:
+        """Add one frame's embedding. Noise differs from frame to frame while the identity stays,
+        so the average of a few small / soft views is much more reliable than any one of them."""
+        if self.fused is not None and float(emb @ self.fused) / (np.linalg.norm(self.fused) + 1e-9) < 0.15:
+            self.votes.clear()               # nothing in common: this is another face, start again
+            self.scores = {}
+            self.fused, self.fused_n = None, 0
+        self.fused = emb * weight if self.fused is None else 0.85 * self.fused + emb * weight
+        self.fused_n += 1
+        return self.fused / (np.linalg.norm(self.fused) + 1e-9)
 
     def update(self, face, now):
         dt = now - self.last_seen
@@ -150,6 +165,7 @@ class Pipeline:
         self.last_frame_ts = 0.0
         self.fps = 0.0
         self.det_ms = 0.0
+        self._detail, self._detail_cap, self._detail_t = 1, 9, time.time()   # crowd detection detail
         self.rec_ms = 0.0
         self._fps_t = time.time()
         self._fps_n = 0
@@ -242,26 +258,53 @@ class Pipeline:
         self._tick_fps()
         return {"w": w, "h": h, "faces": out, "fps": round(self.fps, 1), "mode": self.mode,
                 "det_ms": round(self.det_ms, 1), "rec_ms": round(self.rec_ms, 1),
-                "backlog": self.backlog}
+                "backlog": self.backlog, "guide": self._guide(now)}
+
+    def _guide(self, now) -> dict | None:
+        """Advice for whoever turns the camera over an assembly (activity mode only):
+        too_far = zoom in / go closer, wait = hold still until these faces are named,
+        slow = turning too fast, ok = everyone in view is done, turn on."""
+        if self.mode != "activity":
+            return None
+        vis = [t for t in self.tracks.values() if now - t.last_seen < 0.3]
+        small = sum(1 for t in vis if t.width_px() < self._min_face())
+        todo = sum(1 for t in vis if t.status in ("detecting", "verifying") and t.recs < 8
+                   and t.width_px() >= self._min_face())
+        named = sum(1 for t in vis if t.status == "confirmed")
+        moving = [t for t in vis if t.frames > 3]
+        speed = float(np.median([np.hypot(*t.vel) / t.width_px() for t in moving])) if len(moving) >= 3 else 0.0
+        if vis and small > len(vis) / 2:
+            state = "too_far"
+        elif speed > 6 and todo:
+            state = "slow"
+        elif todo > max(1, len(vis) * 0.1):
+            state = "wait"
+        else:
+            state = "ok"
+        return {"state": state, "faces": len(vis), "named": named, "todo": todo, "small": small,
+                "speed": round(speed, 1)}
 
     def _flag_crossings(self, now):
         """Named faces that come close to another face are re-checked straight away, because that is
         when a box can move from one person to the other and carry the wrong name along."""
-        ts = list(self.tracks.values())
-        boxes = [t.predict(now) for t in ts]
+        ts = [t for t in self.tracks.values() if now - t.last_seen < 0.5]
+        if len(ts) < 2:
+            for t in ts:
+                t.near = set()
+            return
+        B = np.stack([t.predict(now) for t in ts])
+        cx, cy, bw = (B[:, 0] + B[:, 2]) / 2, (B[:, 1] + B[:, 3]) / 2, B[:, 2] - B[:, 0]
+        reach = np.maximum(bw[:, None], bw[None]) * 1.2
+        close = (np.abs(cx[:, None] - cx[None]) < reach) & (np.abs(cy[:, None] - cy[None]) < reach)
+        np.fill_diagonal(close, False)
+        ids = np.array([t.id for t in ts])
         for i, t in enumerate(ts):
-            if t.status != "confirmed" or t.suspect:
-                continue
-            for j, o in enumerate(ts):
-                if i != j and self._near(boxes[i], boxes[j]):
-                    t.suspect = True
-                    break
-
-    @staticmethod
-    def _near(a, b) -> bool:
-        w = max(a[2] - a[0], b[2] - b[0])
-        return (abs((a[0] + a[2]) - (b[0] + b[2])) / 2 < 1.2 * w
-                and abs((a[1] + a[3]) - (b[1] + b[3])) / 2 < 1.2 * w)
+            near = set(ids[close[i]].tolist())
+            # people standing side by side stay neighbours for a long time: only a NEW neighbour
+            # can take over the box, so a packed assembly is not re-checked over and over
+            if t.status == "confirmed" and near - t.near:
+                t.suspect = True
+            t.near = near
 
     def _tick_fps(self):
         self._fps_n += 1
@@ -300,10 +343,25 @@ class Pipeline:
         return m if m in self.MODES else "room"
 
     def _det_size(self) -> int:
-        # a crowd at the flag pole is far from the camera: look at the frame in more detail
-        if self.mode == "activity":
-            return max(int(self.cfg["det_size"]), int(self.cfg.get("activity_det_size", 640)))
-        return int(self.cfg["det_size"])
+        # an assembly is far from the camera: look at the frame in more detail. On an HD camera use
+        # up to 1280 px, and step down by itself when this computer cannot keep up.
+        if self.mode != "activity":
+            return int(self.cfg["det_size"])
+        base = max(int(self.cfg["det_size"]), int(self.cfg.get("activity_det_size", 640)))
+        if not self.cfg.get("activity_auto_detail", True):
+            return base
+        fw = self.last_frame.shape[1] if self.last_frame is not None else 1280
+        steps = [z for z in (640, 960, 1280) if z >= base and z <= max(fw, base)] or [base]
+        self._detail = min(self._detail, len(steps) - 1)
+        now = time.time()
+        if now - self._detail_t > 2.0:
+            self._detail_t = now
+            if self.det_ms > 90 and self._detail > 0:
+                self._detail -= 1
+                self._detail_cap = self._detail    # too slow here: do not try that size again
+            elif self.det_ms < 45 and self._detail < min(len(steps) - 1, self._detail_cap):
+                self._detail += 1
+        return steps[self._detail]
 
     def _min_face(self) -> float:
         if self.mode == "activity":
@@ -358,15 +416,21 @@ class Pipeline:
 
     @staticmethod
     def _priority(req) -> tuple:
-        """Lower = served first: faces nobody has named yet, then those recognised the fewest
-        times, then bigger (closer, more reliable) faces. Confirmed faces only re-check when idle."""
+        """Lower = served first: unnamed faces that are nearly settled, then faces never
+        looked at, then bigger (closer) ones. Confirmed faces only re-check when idle."""
         t, crop, q, _ = req
         rank = {"detecting": 0, "verifying": 0, "unknown": 1, "confirmed": 2}.get(t.status, 0)
-        if t.suspect or (t.status == "confirmed" and time.time() - t.last_rec > 1.5):
+        if t.suspect:
             rank = 0                              # its name may be stale: never starve this check
         if crop is None:
             rank = 3                              # mood-only request
-        return (rank, min(t.recs, 1) if t.suspect else t.recs, -float(q.get("size", 0)))
+        if t.suspect:
+            step = 1
+        elif 1 <= t.recs <= 5 and t.score >= 0.28:
+            step = 0          # one more look will probably settle it: finish before starting others
+        else:
+            step = 1 + t.recs
+        return (rank, step, -float(q.get("size", 0)))
 
     def _next_batch(self, size: int = 8) -> list:
         with self._req_cv:
@@ -482,14 +546,19 @@ class Pipeline:
             # is yet, so don't call staff "strangers" and fill the stranger log with them
             return
         t.recs += 1
-        s1 = matches[0][1] if matches else 0.0
-        s2 = matches[1][1] if len(matches) > 1 else 0.0
-        pid = matches[0][0] if matches else None
-        if (t.last_emb is not None and t.status in ("confirmed", "unknown") and pid != t.pid
-                and float(emb @ t.last_emb) < 0.3):
+        raw_pid = matches[0][0]
+        same = t.last_emb is None or float(emb @ t.last_emb) >= 0.3
+        if not same and t.status in ("confirmed", "unknown") and raw_pid != t.pid:
             # in a crowd one person can walk in front of another and the box "jumps" to them:
             # the face under this box is no longer the one we named, so start over
             t.reset_identity()
+        weight = float(np.clip(q.get("size", 60) / 112.0, 0.2, 1.0)) * (0.5 + 0.5 * float(q.get("frontal", 1)))
+        fused = t.fuse(emb, weight)
+        if t.fused_n > 1:
+            matches = self.gallery.match(fused)
+        s1 = matches[0][1] if matches else 0.0
+        s2 = matches[1][1] if len(matches) > 1 else 0.0
+        pid = matches[0][0] if matches else None
         t.last_emb = emb
         t.suspect = False
         if pid and s1 >= th and (s1 - s2) >= margin:
@@ -503,7 +572,11 @@ class Pipeline:
             t.candidate = pid
         counts = Counter(v for v in t.votes if v not in ("?", "unknown"))
         top = counts.most_common(1)
-        strong = bool(top) and top[0][1] >= 2 and np.mean(t.scores.get(top[0][0], [0])[-2:]) >= 0.6
+        crowd = self.mode == "activity"
+        # one very clear look is enough in a crowd; two agreeing looks when the fused score is good
+        clear = (crowd and pid == (top[0][0] if top else None) and s1 >= max(0.52, th + 0.07) and s1 - s2 >= 0.2)
+        strong = clear or (crowd and bool(top) and top[0][1] >= 2 and pid == top[0][0] and s1 >= th + 0.06)
+        strong = strong or bool(top) and top[0][1] >= 2 and np.mean(t.scores.get(top[0][0], [0])[-2:]) >= 0.6
         if top and (top[0][1] >= need or strong):
             best = top[0][0]
             if t.status != "confirmed" or t.pid != best:
@@ -513,7 +586,7 @@ class Pipeline:
             t.score = float(np.mean(sc[-need:]))
             # learn only from unambiguous, well-established identities so a look-alike can never
             # slowly "teach" the gallery the wrong face
-            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and (s1 - s2) >= 0.15
+            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and (s1 - s2) >= 0.15 and float(emb @ fused) > 0.7
                     and top[0][1] >= need and q.get("frontal", 0) > 0.6 and q.get("size", 0) > 90):
                 self.gallery.learn(best, emb)
         elif t.status != "confirmed":
@@ -670,6 +743,7 @@ class CameraLoop:
         self.error = None
         self._frame = None
         self._frame_seq = 0
+        self._hd_failed = False   # this camera is too slow (or shows nothing) in Full HD
         self.lock = threading.Lock()
 
     def start(self):
@@ -697,16 +771,24 @@ class CameraLoop:
         else:
             cap = cv2.VideoCapture(src)
         if cap.isOpened():
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(self.cfg.get("camera_width", 1280)))
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(self.cfg.get("camera_height", 720)))
+            w, h = int(self.cfg.get("camera_width", 1280)), int(self.cfg.get("camera_height", 720))
+            if src.isdigit() and self.cfg.get("camera_hd", True) and not self._hd_failed:
+                if w * h < 1920 * 1080:
+                    w, h = 1920, 1080             # more pixels per face = faces farther away
+                if os.name == "nt":               # USB cameras only reach 30 fps in Full HD as MJPG
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
 
     def _reader(self):
         fails = 0
+        n_ok, t_open = 0, time.time()
         while self.running:
             if self.cap is None or not self.cap.isOpened():
                 self.cap = self._open()
+                n_ok, t_open = 0, time.time()
                 if not self.cap.isOpened():
                     self.error = f"เปิดกล้อง '{self.cfg.get('camera_source')}' ไม่ได้ - ลองเปลี่ยนเลขกล้องหรือใช้โหมดกล้องผ่านเบราว์เซอร์"
                     if sys.platform == "darwin":
@@ -716,6 +798,15 @@ class CameraLoop:
                     continue
                 self.error = None
             ok, frame = self.cap.read()
+            n_ok += bool(ok)
+            took = time.time() - t_open
+            if not self._hd_failed and 5 < took < 8 and self.cfg.get("camera_hd", True) \
+                    and str(self.cfg.get("camera_source", "0")).strip().isdigit() and n_ok / took < 8:
+                print(f"[camera] Full HD ได้เพียง {n_ok / took:.0f} ภาพ/วินาที - กลับไปใช้ความละเอียดปกติ")
+                self._hd_failed = True
+                self.cap.release()
+                self.cap = None
+                continue
             src = str(self.cfg.get("camera_source", ""))
             is_file = os.path.isfile(src)
             if is_file:   # demo / test video: play in real time and loop
