@@ -52,6 +52,9 @@ echo [3/3] ดาวน์โหลดโมเดล AI ประมาณ 400 
 "%VPY%" -m facepwk.models
 if errorlevel 1 goto :modelerr
 
+rem ---------- 5) self-check (speed of this PC, models load) ----------
+"%VPY%" -m facepwk.doctor
+
 powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Face PWK intelligent.lnk');$s.TargetPath='%~dp0start.bat';$s.WorkingDirectory='%~dp0';$s.IconLocation='%SystemRoot%\System32\shell32.dll,160';$s.Save()" >nul 2>nul
 echo.
 echo ============================================================

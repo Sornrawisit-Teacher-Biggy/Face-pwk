@@ -31,6 +31,8 @@ class Track:
         self.id = Track._next
         Track._next += 1
         self.bbox = face.bbox.astype(np.float32).copy()
+        self.raw = self.bbox.copy()              # last detected box (unsmoothed)
+        self.vel = np.zeros(2, np.float32)       # px / second
         self.kps = face.kps
         self.det = face.score
         self.first_seen = self.last_seen = now
@@ -52,12 +54,41 @@ class Track:
         self.emo_va = (0.0, 0.0)
         self.emotion = None           # dict from describe_emotion
         self.last_emo = 0.0
+        self.suspect = False          # another face was near: the box may now be on someone else
         self.last_emb = None          # latest face embedding (used to de-duplicate strangers)
         self.attended = None          # activity session id this face was checked into
         self.smile = "waiting"        # smile mode: waiting -> smiled
 
+    def width_px(self) -> float:
+        return float(max(self.raw[2] - self.raw[0], 1.0))
+
+    def reset_identity(self):
+        self.votes.clear()
+        self.scores = {}
+        self.pid = self.candidate = None
+        self.status = "verifying"
+        self.score = 0.0
+        self.counted = self.unknown_logged = False
+        self.attended = None
+        self.smile = "waiting"
+        self.event = None
+        self.emo_probs, self.emotion = None, None
+
+    def predict(self, now) -> np.ndarray:
+        """Where the face should be now (constant velocity): people walking past a camera move
+        20-40 px per frame, faster than a smoothed box can follow."""
+        dt = min(now - self.last_seen, 0.5)
+        return self.raw + np.array([self.vel[0], self.vel[1], self.vel[0], self.vel[1]], np.float32) * dt
+
     def update(self, face, now):
-        a = 0.55
+        dt = now - self.last_seen
+        if dt > 1e-3:
+            c_new = (face.bbox[:2] + face.bbox[2:]) / 2
+            c_old = (self.raw[:2] + self.raw[2:]) / 2
+            v = (c_new - c_old) / dt
+            self.vel = 0.5 * v + 0.5 * self.vel if self.frames > 1 else v
+        self.raw = face.bbox.astype(np.float32).copy()
+        a = 0.55 if float(np.hypot(*self.vel)) < 3 * self.width_px() else 0.85   # fast: follow tightly
         self.bbox = a * face.bbox + (1 - a) * self.bbox
         self.kps = face.kps
         self.det = face.score
@@ -108,7 +139,12 @@ class Pipeline:
         self.emo_ms = 0.0
         self.tracks: dict[int, Track] = {}
         self.lock = threading.RLock()
-        self.rec_q: queue.Queue = queue.Queue(maxsize=8)
+        # recognition requests: one (latest) request per face, served by priority, so with a crowd
+        # in view every face gets its turn instead of the first few faces hogging the recogniser
+        self._req: dict[int, tuple] = {}
+        self._req_cv = threading.Condition()
+        self.backlog = 0                  # faces waiting for recognition (load indicator)
+        self.served = 0                   # faces recognised since start
         self.person_seen: dict[str, float] = {}
         self.last_frame = None
         self.last_frame_ts = 0.0
@@ -148,21 +184,27 @@ class Pipeline:
         faces = self.detector.detect(frame, self._det_size(), float(self.cfg["det_thresh"]))
         self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t0) * 1000
         with self.lock:
-            for tid in [tid for tid, t in self.tracks.items() if now - t.last_seen > 1.2]:
+            gone = [tid for tid, t in self.tracks.items() if now - t.last_seen > 1.2]
+            for tid in gone:
                 del self.tracks[tid]
+            if gone:
+                with self._req_cv:
+                    for tid in gone:
+                        self._req.pop(tid, None)
             # --- associate detections with tracks (greedy IoU, then centre distance)
             pairs = []
             for tid, t in self.tracks.items():
-                tw = max(t.bbox[2] - t.bbox[0], 1.0)
-                tc = ((t.bbox[0] + t.bbox[2]) / 2, (t.bbox[1] + t.bbox[3]) / 2)
+                pb = t.predict(now)                      # motion-predicted box
+                tw = t.width_px()
+                tc = ((pb[0] + pb[2]) / 2, (pb[1] + pb[3]) / 2)
                 for i, f in enumerate(faces):
-                    v = iou(t.bbox, f.bbox)
+                    v = iou(pb, f.bbox)
                     if v <= 0.2:
                         # fallback: centre distance relative to face size (fast movement / low fps)
                         fc = ((f.bbox[0] + f.bbox[2]) / 2, (f.bbox[1] + f.bbox[3]) / 2)
                         dist = ((tc[0] - fc[0]) ** 2 + (tc[1] - fc[1]) ** 2) ** 0.5 / tw
                         fw = f.bbox[2] - f.bbox[0]
-                        if dist < 0.6 and 0.6 < fw / tw < 1.6:
+                        if dist < 0.6 and 0.7 < fw / tw < 1.4:
                             v = 0.2 * (1 - dist / 0.6)
                         else:
                             continue
@@ -180,6 +222,7 @@ class Pipeline:
                     t = Track(f, now)
                     self.tracks[t.id] = t
 
+            self._flag_crossings(now)
             out = []
             for t in self.tracks.values():
                 visible = now - t.last_seen < 0.05
@@ -198,7 +241,27 @@ class Pipeline:
                 out.append(self._track_json(t, now))
         self._tick_fps()
         return {"w": w, "h": h, "faces": out, "fps": round(self.fps, 1), "mode": self.mode,
-                "det_ms": round(self.det_ms, 1), "rec_ms": round(self.rec_ms, 1)}
+                "det_ms": round(self.det_ms, 1), "rec_ms": round(self.rec_ms, 1),
+                "backlog": self.backlog}
+
+    def _flag_crossings(self, now):
+        """Named faces that come close to another face are re-checked straight away, because that is
+        when a box can move from one person to the other and carry the wrong name along."""
+        ts = list(self.tracks.values())
+        boxes = [t.predict(now) for t in ts]
+        for i, t in enumerate(ts):
+            if t.status != "confirmed" or t.suspect:
+                continue
+            for j, o in enumerate(ts):
+                if i != j and self._near(boxes[i], boxes[j]):
+                    t.suspect = True
+                    break
+
+    @staticmethod
+    def _near(a, b) -> bool:
+        w = max(a[2] - a[0], b[2] - b[0])
+        return (abs((a[0] + a[2]) - (b[0] + b[2])) / 2 < 1.2 * w
+                and abs((a[1] + a[3]) - (b[1] + b[3])) / 2 < 1.2 * w)
 
     def _tick_fps(self):
         self._fps_n += 1
@@ -247,6 +310,13 @@ class Pipeline:
             return min(float(self.cfg["min_face"]), float(self.cfg.get("activity_min_face", 40)))
         return float(self.cfg["min_face"])
 
+    def _min_sharp(self) -> float:
+        # people walking past are a little motion-blurred; ArcFace still copes, and the
+        # multi-frame vote keeps a soft frame from naming the wrong person
+        if self.mode == "activity":
+            return min(float(self.cfg["min_sharpness"]), float(self.cfg.get("activity_min_sharpness", 10)))
+        return float(self.cfg["min_sharpness"])
+
     def set_session(self, session):
         with self.lock:
             self.session = session
@@ -257,14 +327,16 @@ class Pipeline:
     def _maybe_recognise(self, t: Track, frame, now):
         if t.pending:
             return
-        interval = 2.0 if t.status == "confirmed" else (1.5 if t.status == "unknown" else 0.1)
+        interval = 1.0 if t.status == "confirmed" else (1.5 if t.status == "unknown" else 0.1)
+        if t.suspect:
+            interval = 0.3
         rec_due = now - t.last_rec >= interval
         emo_due = self._emotion_on() and now - t.last_emo >= 0.35
         if not (rec_due or emo_due):
             return
         f = Face(bbox=t.bbox.copy(), score=t.det, kps=t.kps)
         q = face_quality(frame, f)
-        q["ok"] = (q["size"] >= self._min_face() and q["sharp"] >= float(self.cfg["min_sharpness"])
+        q["ok"] = (q["size"] >= self._min_face() and q["sharp"] >= self._min_sharp()
                    and q["frontal"] > 0.25 and 35 < q["bright"] < 235)
         t.quality = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in q.items()}
         if not q["ok"]:
@@ -275,25 +347,55 @@ class Pipeline:
         # alignment happens in the worker (after landmark refinement) so the camera loop stays fast
         crop = (frame, t.bbox.copy(), t.kps.copy()) if rec_due else None
         ecrop = emotion_crop(frame, t.bbox) if emo_due else None
-        try:
-            self.rec_q.put_nowait((t, crop, q, ecrop))
+        with self._req_cv:
+            # replace any older waiting request of this face: the newest frame is the best one
+            old = self._req.get(t.id)
+            if old is not None:
+                crop = crop or old[1]
+                ecrop = ecrop if ecrop is not None else old[3]
+            self._req[t.id] = (t, crop, q, ecrop)
+            self._req_cv.notify()
+
+    @staticmethod
+    def _priority(req) -> tuple:
+        """Lower = served first: faces nobody has named yet, then those recognised the fewest
+        times, then bigger (closer, more reliable) faces. Confirmed faces only re-check when idle."""
+        t, crop, q, _ = req
+        rank = {"detecting": 0, "verifying": 0, "unknown": 1, "confirmed": 2}.get(t.status, 0)
+        if t.suspect or (t.status == "confirmed" and time.time() - t.last_rec > 1.5):
+            rank = 0                              # its name may be stale: never starve this check
+        if crop is None:
+            rank = 3                              # mood-only request
+        return (rank, min(t.recs, 1) if t.suspect else t.recs, -float(q.get("size", 0)))
+
+    def _next_batch(self, size: int = 8) -> list:
+        with self._req_cv:
+            while self.running and not self._req:
+                self._req_cv.wait(0.5)
+            reqs = sorted(self._req.values(), key=self._priority)[:size]
+            for r in reqs:
+                self._req.pop(r[0].id, None)
+            self.backlog = len(self._req)
+        now = time.time()
+        busy = self.backlog > 0 and self.mode != "smile"
+        out = []
+        for t, crop, q, ecrop in reqs:
             t.pending = True
-            if rec_due:
+            if crop is not None:
                 t.last_rec = now
-            if emo_due:
+            if ecrop is not None:
                 t.last_emo = now
-        except queue.Full:
-            pass
+                if busy and crop is not None:
+                    ecrop = None                  # crowd: names first, mood can wait
+            out.append((t, crop, q, ecrop))
+        return out
 
     def _rec_worker(self):
         """Embeds queued faces in batches (one ONNX call for everyone in view)."""
         while self.running:
-            batch = [self.rec_q.get()]
-            while len(batch) < 8:
-                try:
-                    batch.append(self.rec_q.get_nowait())
-                except queue.Empty:
-                    break
+            batch = self._next_batch()
+            if not batch:
+                continue
             try:
                 rec = []
                 for b in batch:
@@ -305,6 +407,7 @@ class Pipeline:
                 if rec:
                     t0 = time.time()
                     embs = self.recognizer.embed_aligned([b[1] for b in rec], flip=False)
+                    self.served += len(rec)
                     self.rec_ms = 0.8 * self.rec_ms + 0.2 * (time.time() - t0) * 1000 / len(rec)
                     for (t, _, q, _), emb in zip(rec, embs):
                         matches = self.gallery.match(emb)
@@ -357,19 +460,38 @@ class Pipeline:
             t.emo_va = (a * pr["valence"] + (1 - a) * t.emo_va[0], a * pr["arousal"] + (1 - a) * t.emo_va[1])
         t.emotion = describe_emotion(t.emo_probs, *t.emo_va)
 
+    def gallery_bonus(self) -> float:
+        """Extra similarity required when many people are enrolled.
+
+        With N people in the gallery, a stranger's (or a blurry face's) best wrong score is the
+        maximum of N impostor scores, which creeps up roughly with log(N). 100 people -> +0,
+        1,000 -> +0.03, 3,600 students+staff -> +0.047 (0.40 becomes ~0.45). Off with
+        "auto_threshold": false."""
+        if not self.cfg.get("auto_threshold", True):
+            return 0.0
+        n = max(len(self.gallery.persons), 1)
+        return float(np.clip(0.03 * np.log10(n / 100.0), 0.0, 0.06))
+
     def _vote(self, t: Track, emb, matches, q):
         cfg = self.cfg
         th, unk, margin = float(cfg["match_threshold"]), float(cfg["unknown_threshold"]), float(cfg["margin"])
+        th += self.gallery_bonus()
         need = int(cfg["confirm_votes"])
         if not matches:
             # gallery is empty (first start, or still analysing photos): we cannot tell who this
             # is yet, so don't call staff "strangers" and fill the stranger log with them
             return
         t.recs += 1
-        t.last_emb = emb
         s1 = matches[0][1] if matches else 0.0
         s2 = matches[1][1] if len(matches) > 1 else 0.0
         pid = matches[0][0] if matches else None
+        if (t.last_emb is not None and t.status in ("confirmed", "unknown") and pid != t.pid
+                and float(emb @ t.last_emb) < 0.3):
+            # in a crowd one person can walk in front of another and the box "jumps" to them:
+            # the face under this box is no longer the one we named, so start over
+            t.reset_identity()
+        t.last_emb = emb
+        t.suspect = False
         if pid and s1 >= th and (s1 - s2) >= margin:
             t.votes.append(pid)
             t.scores.setdefault(pid, []).append(s1)

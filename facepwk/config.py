@@ -31,6 +31,7 @@ DEFAULTS = {
     "scan_mode": "room",                 # activity (check-in) | room (who came in, spoken) | smile
     "activity_det_size": 640,            # crowd: look at the frame in more detail
     "activity_min_face": 40,             # crowd: accept smaller (farther) faces
+    "activity_min_sharpness": 10.0,      # crowd: people walking past are slightly motion-blurred
     "activity_voice": False,             # say each name while checking in (off: a crowd is noisy)
     "smile_threshold": 0.5,              # how sure the model must be that the person smiles
     # --- camera
@@ -45,6 +46,7 @@ DEFAULTS = {
     "det_thresh": 0.55,
     "match_threshold": 0.40,             # cosine similarity to accept a match
     "unknown_threshold": 0.28,           # below this the face is treated as a stranger
+    "auto_threshold": True,              # raise the threshold a little when thousands are enrolled
     "margin": 0.04,                      # best person must beat the 2nd best by this much
     "confirm_votes": 3,                  # consistent matches required before confirming
     "min_face": 56,                      # px, ignore smaller faces for recognition
