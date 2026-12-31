@@ -13,6 +13,7 @@ import numpy as np
 
 from .drive_sync import parse_person
 from .engine import imwrite
+from .roster import describe
 
 try:
     from PIL import Image, ImageOps
@@ -77,6 +78,8 @@ class Gallery:
         self._owners: list[str] = []
         self._centroids = np.zeros((0, 512), np.float32)
         self._centroid_ids: list[str] = []
+        self._owner_idx = np.zeros(0, np.int64)
+        self.roster = None                         # roster.Roster, set by the app (class / subject group)
         self.load()
 
     # ------------------------------------------------------------------ persistence
@@ -162,7 +165,8 @@ class Gallery:
             sha = hashlib.sha1(raw).hexdigest() if raw else ""
             entry = {"id": it["id"], "key": it.get("key"), "model": self.model_tag, "sha1": sha,
                      "pid": info["pid"], "name": info["name"], "code": info["code"],
-                     "dept": info["dept"], "file": it["name"], "emb": None}
+                     "dept": info["dept"], "file": it["name"], "emb": None,
+                     "folders": list(it.get("path", [])), "klass": info.get("klass", "")}
             old = by_sha.get(sha)
             prev = self.photo_cache.get(it["id"])
             if old is None and prev and prev.get("key") == "moved" and prev.get("model") == self.model_tag:
@@ -193,7 +197,8 @@ class Gallery:
             progress(done=i, message=f"🧠 วิเคราะห์ใบหน้า {i}/{len(todo)} · {entry['name']} · เหลือ ~{eta:.0f} วิ")
             if i % 25 == 0:
                 self._rebuild_persons()
-                self.save()
+                if i % 100 == 0:          # thousands of students: don't rewrite the cache too often
+                    self.save()
         self._rebuild_persons()
         self.save()
         return {"processed": len(todo) - reused, "reused": reused, "no_face": noface,
@@ -238,7 +243,9 @@ class Gallery:
         with self.lock:
             old = self.persons
             persons: dict[str, dict] = {}
+            by_pid: dict[str, list] = {}
             for m in self.photo_cache.values():
+                by_pid.setdefault(m["pid"], []).append(m)
                 p = persons.setdefault(m["pid"], {
                     "pid": m["pid"], "name": m["name"], "code": m.get("code", ""),
                     "dept": m.get("dept", ""), "photos": 0, "faces": 0, "thumb": None,
@@ -258,7 +265,7 @@ class Gallery:
                     p["no_face"].append(m.get("file", ""))
             # outlier detection: photos that don't look like the rest of the person's photos
             for pid, p in persons.items():
-                ms = [m for m in self.photo_cache.values() if m["pid"] == pid and m.get("emb") is not None]
+                ms = [m for m in by_pid.get(pid, []) if m.get("emb") is not None]
                 if len(ms) >= 3:
                     E = np.stack([m["emb"] for m in ms])
                     c = E.mean(0)
@@ -277,9 +284,30 @@ class Gallery:
                     if k in prev:
                         p[k] = prev[k]
                 p.setdefault("enabled", True)
+                self._describe(p, by_pid.get(pid, []))
             # keep manual-only persons that still exist
             self.persons = dict(sorted(persons.items(), key=lambda kv: (kv[1]["dept"], kv[1]["code"].zfill(6), kv[1]["name"])))
             self._rebuild()
+
+    def _describe(self, p: dict, photos: list):
+        """Attach role + class (students) or subject group + position (staff) from the roster."""
+        folders = next((m.get("folders") for m in photos if m.get("folders")), []) or []
+        klass = next((m.get("klass") for m in photos if m.get("klass")), "")
+        if not klass and "@" in p["pid"]:
+            klass = p["pid"].split("@", 1)[1].replace("-", "/")
+        rec = self.roster.lookup(p["name"], klass) if self.roster is not None else None
+        p.update(describe(p, rec, folders or ([klass] if klass else [])))
+        p["in_roster"] = rec is not None
+
+    def refresh_roster(self):
+        """Roster changed: re-label everyone (no face analysis needed)."""
+        with self.lock:
+            by_pid: dict[str, list] = {}
+            for m in self.photo_cache.values():
+                by_pid.setdefault(m["pid"], []).append(m)
+            for pid, p in self.persons.items():
+                self._describe(p, by_pid.get(pid, []))
+        self.save()
 
     def _rebuild(self):
         with self.lock:
@@ -298,14 +326,14 @@ class Gallery:
                         owners.append(pid)
             self._matrix = np.array(embs, np.float32).reshape(-1, 512)
             self._owners = owners
-            cents, ids = [], []
-            for pid in sorted(set(owners)):
-                idx = [i for i, o in enumerate(owners) if o == pid]
-                c = self._matrix[idx].mean(0)
-                c /= np.linalg.norm(c) + 1e-9
-                cents.append(c)
-                ids.append(pid)
-            self._centroids = np.array(cents, np.float32).reshape(-1, 512)
+            ids = sorted(set(owners))
+            pos = {pid: i for i, pid in enumerate(ids)}
+            self._owner_idx = np.array([pos[o] for o in owners], np.int64)
+            cents = np.zeros((len(ids), 512), np.float32)
+            if ids:
+                np.add.at(cents, self._owner_idx, self._matrix)
+                cents /= np.linalg.norm(cents, axis=1, keepdims=True) + 1e-9
+            self._centroids = cents
             self._centroid_ids = ids
 
     # ------------------------------------------------------------------ matching
@@ -314,15 +342,15 @@ class Gallery:
         with self.lock:
             if self._matrix.shape[0] == 0:
                 return []
+            # vectorised: thousands of students x several photos must stay fast with a crowd in view
             sims = self._matrix @ emb
-            best: dict[str, float] = {}
-            for o, s in zip(self._owners, sims):
-                if s > best.get(o, -1):
-                    best[o] = float(s)
-            csims = dict(zip(self._centroid_ids, (self._centroids @ emb).tolist()))
-        scored = [(pid, 0.7 * s + 0.3 * csims.get(pid, s)) for pid, s in best.items()]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        return scored[:topk]
+            best = np.full(len(self._centroid_ids), -1.0, np.float32)
+            np.maximum.at(best, self._owner_idx, sims)
+            score = 0.7 * best + 0.3 * (self._centroids @ emb)
+            k = min(topk, len(score))
+            top = np.argpartition(-score, k - 1)[:k]
+            top = top[np.argsort(-score[top])]
+            return [(self._centroid_ids[i], float(score[i])) for i in top]
 
     def learn(self, pid: str, emb: np.ndarray, max_per_person: int = 12) -> bool:
         """Adaptive learning: keep a few diverse, high-confidence live samples."""

@@ -53,6 +53,8 @@ class Track:
         self.emotion = None           # dict from describe_emotion
         self.last_emo = 0.0
         self.last_emb = None          # latest face embedding (used to de-duplicate strangers)
+        self.attended = None          # activity session id this face was checked into
+        self.smile = "waiting"        # smile mode: waiting -> smiled
 
     def update(self, face, now):
         a = 0.55
@@ -117,6 +119,7 @@ class Pipeline:
         self._fps_n = 0
         self.paused = False
         self.running = True
+        self.session = db.open_session()          # activity check-in session (None = not started)
         threading.Thread(target=self._rec_worker, daemon=True, name="rec-worker").start()
         # init "last seen" from history so a restart doesn't double count
         for r in db.q("SELECT pid, MAX(ts) t FROM events GROUP BY pid"):
@@ -142,7 +145,7 @@ class Pipeline:
         if self.paused:
             return {"w": w, "h": h, "faces": [], "fps": 0, "paused": True}
         t0 = time.time()
-        faces = self.detector.detect(frame, int(self.cfg["det_size"]), float(self.cfg["det_thresh"]))
+        faces = self.detector.detect(frame, self._det_size(), float(self.cfg["det_thresh"]))
         self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t0) * 1000
         with self.lock:
             for tid in [tid for tid, t in self.tracks.items() if now - t.last_seen > 1.2]:
@@ -182,13 +185,19 @@ class Pipeline:
                 visible = now - t.last_seen < 0.05
                 if visible:
                     self._maybe_recognise(t, frame, now)
+                    mode = self.mode
                     if t.status == "confirmed" and t.pid:
-                        self._handle_presence(t, frame, now, w, h)
-                    elif t.status == "unknown" and not t.unknown_logged:
-                        self._handle_unknown(t, frame)
+                        if mode == "activity":
+                            self._handle_attendance(t, frame, w, h)
+                        elif mode == "smile":
+                            self._handle_smile(t, frame)
+                        else:
+                            self._handle_presence(t, frame, now, w, h)
+                    elif t.status == "unknown" and not t.unknown_logged and mode == "room":
+                        self._handle_unknown(t, frame)     # stranger alerts only make sense at a door
                 out.append(self._track_json(t, now))
         self._tick_fps()
-        return {"w": w, "h": h, "faces": out, "fps": round(self.fps, 1),
+        return {"w": w, "h": h, "faces": out, "fps": round(self.fps, 1), "mode": self.mode,
                 "det_ms": round(self.det_ms, 1), "rec_ms": round(self.rec_ms, 1)}
 
     def _tick_fps(self):
@@ -209,13 +218,40 @@ class Pipeline:
                 "kps": [[round(float(x), 1), round(float(y), 1)] for x, y in t.kps],
                 "status": t.status, "pid": t.pid, "candidate": t.candidate,
                 "name": p.get("name"), "dept": p.get("dept"), "thumb": p.get("thumb"),
+                "role": p.get("role"), "klass": p.get("klass"), "no": p.get("no"),
+                "subtitle": p.get("subtitle"), "smile": t.smile,
                 "score": round(t.score, 3), "progress": round(progress, 2),
                 "quality": t.quality, "age": round(now - t.first_seen, 1),
                 "event": t.event, "lost": now - t.last_seen > 0.05,
                 "emotion": t.emotion if self._emotion_on() else None}
 
     def _emotion_on(self) -> bool:
-        return self.emotion_net is not None and bool(self.cfg.get("emotion", True))
+        return self.emotion_net is not None and (bool(self.cfg.get("emotion", True)) or self.mode == "smile")
+
+    # ------------------------------------------------------------------ modes
+    MODES = ("activity", "room", "smile")
+
+    @property
+    def mode(self) -> str:
+        m = self.cfg.get("scan_mode", "room")
+        return m if m in self.MODES else "room"
+
+    def _det_size(self) -> int:
+        # a crowd at the flag pole is far from the camera: look at the frame in more detail
+        if self.mode == "activity":
+            return max(int(self.cfg["det_size"]), int(self.cfg.get("activity_det_size", 640)))
+        return int(self.cfg["det_size"])
+
+    def _min_face(self) -> float:
+        if self.mode == "activity":
+            return min(float(self.cfg["min_face"]), float(self.cfg.get("activity_min_face", 40)))
+        return float(self.cfg["min_face"])
+
+    def set_session(self, session):
+        with self.lock:
+            self.session = session
+            for t in self.tracks.values():
+                t.attended = None
 
     # ------------------------------------------------------------------ recognition
     def _maybe_recognise(self, t: Track, frame, now):
@@ -228,7 +264,7 @@ class Pipeline:
             return
         f = Face(bbox=t.bbox.copy(), score=t.det, kps=t.kps)
         q = face_quality(frame, f)
-        q["ok"] = (q["size"] >= float(self.cfg["min_face"]) and q["sharp"] >= float(self.cfg["min_sharpness"])
+        q["ok"] = (q["size"] >= self._min_face() and q["sharp"] >= float(self.cfg["min_sharpness"])
                    and q["frontal"] > 0.25 and 35 < q["bright"] < 235)
         t.quality = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in q.items()}
         if not q["ok"]:
@@ -387,6 +423,51 @@ class Pipeline:
         if t.counted:
             self.person_seen[pid] = now
 
+    def _handle_attendance(self, t: Track, frame, w, h):
+        """Activity mode: check each recognised person in once per session (flag pole, class ...)."""
+        ses = self.session
+        if not ses or t.attended == ses["id"] or not self._in_zone(t, w, h):
+            return
+        t.attended = ses["id"]
+        p = self.gallery.persons.get(t.pid, {})
+        emo = t.emotion if self._emotion_on() else None
+        rec = self.db.mark_present(ses["id"], t.pid, p.get("name", t.pid), p.get("role", ""), p.get("klass", ""),
+                                   p.get("no", ""), p.get("dept", ""), round(t.score, 3), "",
+                                   f"{emo['emoji']} {emo['label']}" if emo else "", emo["happy"] if emo else None)
+        if rec is None:
+            t.event = {"type": "attend", "again": True}
+            return
+        rec["snapshot"] = self._save_snapshot(frame, t.bbox, "att")
+        self.db.x("UPDATE attendance SET snapshot=? WHERE id=?", (rec["snapshot"], rec["id"]))
+        t.event = {"type": "attend", "present": rec["present"]}
+        rec.update(type="attend", thumb=p.get("thumb"), subtitle=p.get("subtitle"), title=ses.get("title"))
+        self.bus.emit(rec)
+
+    def _is_smiling(self, t: Track) -> bool:
+        if t.emo_probs is None or not t.emotion:
+            return False
+        hap = float(t.emo_probs[4])           # EMO_CLASSES index of "happiness"
+        return hap >= float(self.cfg.get("smile_threshold", 0.5)) or (
+            t.emotion["key"] in ("very_happy", "smile") and t.emotion["happy"] >= 60)
+
+    def _handle_smile(self, t: Track, frame):
+        """Smile mode: "วันนี้คุณยิ้มหรือยัง" - the name is revealed (and spoken) only after a smile."""
+        if t.smile == "smiled" or not self._is_smiling(t):
+            return
+        t.smile = "smiled"
+        p = self.gallery.persons.get(t.pid, {})
+        snap = self._save_snapshot(frame, t.bbox, "smile")
+        happy = t.emotion["happy"] if t.emotion else None
+        rec = self.db.add_smile(t.pid, p.get("name", t.pid), p.get("role", ""), p.get("klass", ""),
+                                p.get("dept", ""), happy, snap)
+        ev = {"type": "smile", "pid": t.pid, "name": p.get("name", t.pid), "role": p.get("role"),
+              "klass": p.get("klass"), "dept": p.get("dept"), "subtitle": p.get("subtitle"),
+              "thumb": p.get("thumb"), "snapshot": snap, "happy": happy, "emo": t.emotion,
+              "ts": time.time(), "first_today": rec is not None,
+              "smiles_today": rec["smiles_today"] if rec else None}
+        t.event = {"type": "smile"}
+        self.bus.emit(ev)
+
     def _save_snapshot(self, frame, bbox, prefix) -> str:
         day = time.strftime("%Y-%m-%d")
         d = os.path.join(self.snap_dir, day)
@@ -403,7 +484,8 @@ class Pipeline:
         ev = self.db.add_event(t.pid, p.get("name", t.pid), p.get("dept", ""), round(t.score, 3), snap,
                                camera=self.cfg.get("room_name", ""), ts=now, emotion=mood,
                                happy=emo["happy"] if emo else None)
-        ev.update(type="entry", thumb=p.get("thumb"), code=p.get("code"), emo=emo)
+        ev.update(type="entry", thumb=p.get("thumb"), code=p.get("code"), emo=emo, role=p.get("role"),
+                  klass=p.get("klass"), subtitle=p.get("subtitle"))
         t.event = {"type": "entry", "id": ev["id"], "count_today": ev["count_today"]}
         self.bus.emit(ev)
         if self.on_entry:

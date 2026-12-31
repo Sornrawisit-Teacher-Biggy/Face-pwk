@@ -6,3 +6,4 @@ uvicorn[standard]>=0.27
 requests>=2.31
 gdown>=5.1
 pillow>=10.0
+openpyxl>=3.1

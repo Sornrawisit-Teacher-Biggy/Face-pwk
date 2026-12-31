@@ -40,7 +40,7 @@ class RemoteFile:
 
 
 # --------------------------------------------------------------------------- names
-_TITLE_RE = re.compile(r"^(ว่าที่\s*ร\.?\s*[ตทอ]\.?|ว่าที่ร้อยตรี|ดร\.|นางสาว|น\.ส\.|นาย|นาง|Mr\.?|Mrs\.?|Ms\.?|Miss)\s*")
+_TITLE_RE = re.compile(r"^(ด\.ช\.|ด\.ญ\.|เด็กชาย|เด็กหญิง|ว่าที่\s*ร\.?\s*[ตทอ]\.?|ว่าที่ร้อยตรี|ดร\.|นางสาว|น\.ส\.|นาย|นาง|Mr\.?|Mrs\.?|Ms\.?|Miss)\s*")
 
 
 def parse_person(filename: str, folders: list) -> dict:
@@ -62,7 +62,13 @@ def parse_person(filename: str, folders: list) -> dict:
         dept = folders[0]
         dept = re.sub(r"^\s*\d+\s*", "", dept)
         dept = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", dept).strip()
-    return {"pid": pid, "name": name, "code": code, "dept": dept,
+    # students: same name can exist in two classes, so the class (from a folder such as
+    # "ม.1-2") is part of the id. Staff ids stay as before.
+    from .roster import class_from_folders
+    klass = class_from_folders(folders or [])
+    if klass and "/" in klass:
+        pid = f"{pid}@{klass.replace('/', '-')}"      # no "/" in ids: they are used in URLs
+    return {"pid": pid, "name": name, "code": code, "dept": dept, "klass": klass,
             "dept_folder": folders[0] if folders else ""}
 
 

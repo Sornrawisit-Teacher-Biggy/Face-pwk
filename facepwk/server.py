@@ -30,6 +30,7 @@ from .engine import SCRFD, ArcFace, FaceEngine
 from .gallery import Gallery
 from .models import download_emotion, missing, model_paths
 from .recognizer import CameraLoop, EventBus, Pipeline
+from .roster import Roster, download_sheet, name_key, norm_class, parse_file
 from .sheets import SheetLogger
 
 def _jdefault(o):
@@ -40,6 +41,7 @@ def _jdefault(o):
     return str(o)
 
 
+STUDENT_DIR = "นักเรียน"          # sub-folder of the photo folder for student photos
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
@@ -69,7 +71,11 @@ class AppState:
             raise SystemExit("❌ ยังไม่มีไฟล์โมเดล: " + ", ".join(miss) +
                              "\n   กรุณารัน install.bat (Windows) หรือ: python -m facepwk.models")
         self.paths = model_paths(MODEL_DIR, self.cfg["rec_model"])
+        self.roster = Roster(DATA_DIR)
         self.gallery = Gallery(DATA_DIR, self.paths["tag"])
+        self.gallery.roster = self.roster
+        if self.roster.records:
+            self.gallery.refresh_roster()
         self.pipeline = Pipeline(self.cfg, self.gallery, self.db, self.paths, DATA_DIR, self.bus,
                                  on_entry=self.sheet.log_entry)
         self.enroll_engine = EnrollEngine(self.paths["enroll_det"], self.pipeline.recognizer)
@@ -112,10 +118,18 @@ class AppState:
             if not has_photos(root) and self.cache.items():       # upgrade from v1.0
                 self._progress(phase="list", message="📦 ย้ายรูปที่เคยดาวน์โหลดไว้เข้าโฟลเดอร์ในเครื่อง ...")
                 self.gallery.rekey(migrate_cache(self.cache, root))
-            if download:
+            if download and download != "students":
                 imp = import_to_local(make_drive_source(self.cfg), root, self._progress, old_cache=self.cache)
                 self.gallery.rekey(imp.pop("moved", {}))
                 res["import"] = imp
+            if download and self.cfg.get("student_drive_folder"):
+                # students go to their own sub-folder; the class comes from the Drive folders (ม.1-2)
+                src = make_drive_source({**self.cfg, "drive_folder": self.cfg["student_drive_folder"]})
+                imp = import_to_local(src, os.path.join(root, STUDENT_DIR), self._progress)
+                imp.pop("moved", None)
+                res["import_students"] = imp
+            elif download == "students":
+                raise RuntimeError("ยังไม่ได้ใส่ลิงก์โฟลเดอร์รูปนักเรียนบน Google Drive")
             self._progress(phase="list", message="📂 กำลังสแกนโฟลเดอร์รูปในเครื่อง ...")
             items = scan_local(root)
             self._scan_sig = self._signature(items)
@@ -126,10 +140,11 @@ class AppState:
                 except Exception as ex:  # noqa: BLE001
                     res["roster_error"] = str(ex)
             extra = ""
-            if "import" in res:
-                extra = f" · นำเข้าจาก Drive ใหม่ {res['import']['imported']} รูป"
+            n_imp = sum(res[k]["imported"] for k in ("import", "import_students") if k in res)
+            if "import" in res or "import_students" in res:
+                extra = f" · นำเข้าจาก Drive ใหม่ {n_imp} รูป"
             msg = (f"✅ เสร็จ · รูป {len(items)} · วิเคราะห์ใหม่ {en['processed']} · "
-                   f"ใช้ผลเดิม {len(items) - en['processed']}{extra} · บุคลากร {len(self.gallery.persons)} คน")
+                   f"ใช้ผลเดิม {len(items) - en['processed']}{extra} · ในระบบ {len(self.gallery.persons)} คน")
             self._progress(phase="done", message=msg)
         except Exception as e:  # noqa: BLE001
             res["error"] = str(e)
@@ -257,6 +272,201 @@ def create_app() -> FastAPI:
         if not S.start_sync(download):
             return {"ok": False, "message": "กำลังซิงก์อยู่แล้ว"}
         return {"ok": True}
+
+    @app.post("/api/sync/students")
+    def sync_students():
+        if not S.cfg.get("student_drive_folder"):
+            raise HTTPException(400, "ยังไม่ได้ใส่ลิงก์โฟลเดอร์รูปนักเรียนบน Google Drive")
+        if not S.start_sync("students"):
+            return {"ok": False, "message": "กำลังซิงก์อยู่แล้ว"}
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ roster (names, classes, groups)
+    def _roster_done(res):
+        S.gallery.refresh_roster()
+        S.bus.emit({"type": "roster", **S.roster.stats()})
+        return {"ok": True, **res, "stats": S.roster.stats(), "linked": _linked()}
+
+    def _linked():
+        ps = S.gallery.persons.values()
+        return {"persons": len(S.gallery.persons), "in_roster": sum(1 for p in ps if p.get("in_roster")),
+                "students": sum(1 for p in ps if p.get("role") == "student")}
+
+    @app.get("/api/roster")
+    def roster_info():
+        missing = [p["name"] for p in S.gallery.persons.values() if not p.get("in_roster")][:300]
+        return {"stats": S.roster.stats(), "classes": S.roster.classes(), "linked": _linked(),
+                "not_in_roster": missing, "urls": S.cfg.get("roster_urls") or []}
+
+    @app.post("/api/roster/import")
+    async def roster_import(req: Request):
+        """Download the linked Google Sheets / Excel files and merge them."""
+        body = await req.json()
+        urls = [u.strip() for u in (body.get("urls") or S.cfg.get("roster_urls") or []) if u and u.strip()]
+        if not urls:
+            raise HTTPException(400, "ยังไม่ได้ใส่ลิงก์รายชื่อ")
+        S.cfg["roster_urls"] = urls
+        S.cfg.save()
+        total, errors = {"students": 0, "staff": 0}, []
+        for u in urls:
+            try:
+                data = await asyncio.to_thread(download_sheet, u)
+                r = S.roster.merge(parse_file(data, u), u)
+                total["students"] += r["students"]
+                total["staff"] += r["staff"]
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{u[:60]}… : {e}")
+        if errors and not (total["students"] or total["staff"]):
+            raise HTTPException(400, " | ".join(errors))
+        return _roster_done({**total, "errors": errors})
+
+    @app.post("/api/roster/upload")
+    async def roster_upload(req: Request, filename: str = "roster.xlsx"):
+        """Upload an .xlsx / .csv (for lists that are not shared publicly)."""
+        data = await req.body()
+        if not data:
+            raise HTTPException(400, "ไม่มีไฟล์")
+        try:
+            recs = parse_file(data, filename)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"อ่านไฟล์ไม่ได้: {e}")
+        if not recs:
+            raise HTTPException(400, "ไม่พบตารางรายชื่อ (ต้องมีหัวคอลัมน์ 'ชื่อ-นามสกุล')")
+        r = S.roster.merge(recs, "upload:" + os.path.basename(filename))
+        return _roster_done(r)
+
+    @app.post("/api/roster/clear")
+    def roster_clear():
+        S.roster.clear()
+        return _roster_done({})
+
+    # ------------------------------------------------------------------ scan mode menu
+    @app.post("/api/mode")
+    async def set_mode(req: Request):
+        mode = (await req.json()).get("mode")
+        if mode not in Pipeline.MODES:
+            raise HTTPException(400, "โหมดไม่ถูกต้อง")
+        S.cfg["scan_mode"] = mode
+        S.cfg.save()
+        S.bus.emit({"type": "mode", "mode": mode})
+        return {"ok": True, "mode": mode}
+
+    def _session_view(ses):
+        if not ses:
+            return None
+        att = S.db.attendance(ses["id"])
+        got = {a["pid"] for a in att}
+        expected, absent = [], []
+        if ses.get("classes"):
+            by_key = {}
+            for pid, p in S.gallery.persons.items():
+                if p.get("role") == "student" and p.get("klass"):
+                    by_key[(name_key(p["name"]), p["klass"])] = pid
+            for r in S.roster.students_in(ses["classes"]):
+                k = name_key(r["name"])
+                pid = by_key.get((k, r["class"]))
+                row = {"name": r["name"], "klass": r["class"], "no": r.get("no", ""),
+                       "pid": pid or f"roster:{k}#{r['class']}",      # no photo yet: can still be ticked by hand
+                       "has_face": pid is not None, "thumb": S.gallery.persons.get(pid or "", {}).get("thumb")}
+                expected.append(row)
+                if row["pid"] not in got:
+                    absent.append(row)
+        th = {pid: p.get("thumb") for pid, p in S.gallery.persons.items()}
+        for a in att:
+            a["thumb"] = th.get(a["pid"])
+        return {**ses, "attendance": att, "expected": len(expected), "absent": absent}
+
+    @app.get("/api/session")
+    def session_now():
+        return {"session": _session_view(S.pipeline.session), "classes": S.roster.classes()}
+
+    @app.post("/api/session/start")
+    async def session_start(req: Request):
+        b = await req.json()
+        classes = [norm_class(c) for c in (b.get("classes") or []) if str(c).strip()]
+        ses = S.db.start_session(str(b.get("kind") or "กิจกรรม")[:60], str(b.get("title") or "")[:120], classes)
+        S.pipeline.set_session(ses)
+        if S.cfg.get("scan_mode") != "activity":
+            S.cfg["scan_mode"] = "activity"
+            S.cfg.save()
+            S.bus.emit({"type": "mode", "mode": "activity"})
+        S.bus.emit({"type": "session", "session": ses})
+        return {"ok": True, "session": _session_view(ses)}
+
+    @app.post("/api/session/stop")
+    def session_stop():
+        ses = S.pipeline.session
+        if ses:
+            S.db.end_session(ses["id"])
+        S.pipeline.set_session(None)
+        S.bus.emit({"type": "session", "session": None})
+        return {"ok": True, "session": _session_view(S.db.session(ses["id"])) if ses else None}
+
+    @app.post("/api/session/manual")
+    async def session_manual(req: Request):
+        b = await req.json()
+        ses = S.pipeline.session
+        if not ses:
+            raise HTTPException(400, "ยังไม่ได้เริ่มเช็คชื่อ")
+        pid = b.get("pid")
+        if b.get("remove"):
+            S.db.unmark(ses["id"], pid)
+        else:
+            p = S.gallery.persons.get(pid or "", {})
+            name = p.get("name") or b.get("name") or pid
+            S.db.mark_present(ses["id"], pid or name, name, p.get("role", "student"),
+                              p.get("klass") or b.get("klass", ""), p.get("no") or b.get("no", ""),
+                              p.get("dept", ""), manual=True)
+        return {"ok": True, "session": _session_view(S.pipeline.session)}
+
+    @app.get("/api/sessions")
+    def sessions_list():
+        return S.db.sessions()
+
+    @app.get("/api/sessions/{sid}")
+    def session_detail(sid: int):
+        ses = S.db.session(sid)
+        if not ses:
+            raise HTTPException(404)
+        return _session_view(ses)
+
+    @app.delete("/api/sessions/{sid}")
+    def session_delete(sid: int):
+        if S.pipeline.session and S.pipeline.session["id"] == sid:
+            S.pipeline.set_session(None)
+        S.db.delete_session(sid)
+        return {"ok": True}
+
+    @app.get("/api/sessions/{sid}/export.csv")
+    def session_csv(sid: int):
+        v = session_detail(sid)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow([f"{v.get('kind', '')} {v.get('title', '')}".strip(),
+                    datetime.fromtimestamp(v["started"]).strftime("%Y-%m-%d %H:%M"),
+                    "ชั้น " + ", ".join(v.get("classes") or []) if v.get("classes") else ""])
+        w.writerow(["สถานะ", "ชั้น", "เลขที่", "ชื่อ-นามสกุล", "เวลา", "กลุ่ม/ตำแหน่ง", "ความมั่นใจ", "อารมณ์", "บันทึกเอง"])
+        for a in v["attendance"]:
+            w.writerow(["มา", a.get("klass") or "", a.get("no") or "", a["name"],
+                        datetime.fromtimestamp(a["ts"]).strftime("%H:%M:%S"),
+                        "" if a.get("role") == "student" else (a.get("dept") or ""),
+                        f"{(a.get('score') or 0) * 100:.0f}%" if a.get("score") else "", a.get("emotion") or "",
+                        "✋" if a.get("manual") else ""])
+        for a in v["absent"]:
+            w.writerow(["ไม่พบ", a["klass"], a.get("no") or "", a["name"], "", "", "", "",
+                        "" if a.get("has_face") else "ไม่มีรูปในระบบ"])
+        fn = f"checkin_{sid}_{datetime.fromtimestamp(v['started']).strftime('%Y%m%d_%H%M')}.csv"
+        return Response(("\ufeff" + buf.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+    @app.get("/api/smiles")
+    def smiles(day: str | None = None):
+        day = day or datetime.now().strftime("%Y-%m-%d")
+        th = {pid: p.get("thumb") for pid, p in S.gallery.persons.items()}
+        rows = S.db.smiles(day)
+        for r in rows:
+            r["thumb"] = th.get(r["pid"])
+        return {**S.db.smile_stats(day), "smiles": rows}
 
     @app.get("/api/sync")
     def sync_state():

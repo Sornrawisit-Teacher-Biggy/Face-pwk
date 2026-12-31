@@ -118,12 +118,22 @@ function chime(kind = 'ok') {
 let thVoice = null;
 function pickVoice() { thVoice = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith('th')) || null; }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-function speak(text) {
+function speak(text, queue = false) {
   if (!CFG.voice || !('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'th-TH'; if (thVoice) u.voice = thVoice; u.rate = CFG.voice_rate || 1;
-  speechSynthesis.cancel(); speechSynthesis.speak(u);
+  // queue: several people in a row are all named (a long queue is cut so the voice never lags far behind)
+  if (!queue || speakQ > 3) { speechSynthesis.cancel(); speakQ = 0; }
+  speakQ++; u.onend = u.onerror = () => { speakQ = Math.max(0, speakQ - 1); };
+  speechSynthesis.speak(u);
 }
+let speakQ = 0;
+const TITLE_RE = /^(ด\.ช\.|ด\.ญ\.|เด็กชาย|เด็กหญิง|นางสาว|น\.ส\.|นาง|นาย|ว่าที่\s*ร(้อยตรี|\.ต\.)(หญิง)?|ดร\.)\s*/;
+const bareName = n => (n || '').replace(TITLE_RE, '').replace(TITLE_RE, '').replace(/\s+/g, ' ').trim();
+// what the voice says: students by full name, teachers as "คุณครู" + first name
+const spokenName = ev => ev.role === 'student' ? bareName(ev.name) : 'คุณครู' + bareName(ev.name).split(' ')[0];
+const klassSpoken = k => (k || '').replace(/^ม\.(\d)\/(\d+)$/, 'มัธยม $1 ทับ $2').replace(/^ม\.(\d)$/, 'มัธยม $1');
+const subtitleOf = p => p.subtitle || `${deptEmoji(p.dept)} ${p.dept || ''}`;
 function confetti(n = 160) {
   if (!CFG.confetti) return;
   const c = $('#confetti'), x = c.getContext('2d');
@@ -261,10 +271,16 @@ function render(now) {
     ctx.strokeRect(z[0]*W, z[1]*H, (z[2]-z[0])*W, (z[3]-z[1])*H); ctx.setLineDash([]);
   }
   if (!lastRes || performance.now() - lastResAt > 2500) return;
-  const sx = W / (lastRes.w || W), sy = H / (lastRes.h || H), scale = Math.max(0.8, W / 1280);
-  const t = now / 1000, seen = new Set();
+  const sx = W / (lastRes.w || W), sy = H / (lastRes.h || H), base = Math.max(0.8, W / 1280);
+  const t = now / 1000, seen = new Set(), mode = lastRes.mode || CFG.scan_mode || 'room';
+  const vis = lastRes.faces.filter(f => !f.lost);
+  // many faces (flag pole, classroom): small thin boxes and small labels so they don't cover each other
+  const crowd = vis.length > 3;
   for (const f of lastRes.faces) {
     if (f.lost) continue;
+    const fw = (f.bbox[2] - f.bbox[0]) * sx;
+    const compact = crowd || fw < 90;
+    const scale = compact ? Math.max(0.6, Math.min(base, fw / 150)) : base;
     seen.add(f.id);
     const tb = [f.bbox[0]*sx, f.bbox[1]*sy, f.bbox[2]*sx, f.bbox[3]*sy];
     let d = disp.get(f.id);
@@ -273,9 +289,12 @@ function render(now) {
     const [x1, y1, x2, y2] = d.b, w = x2 - x1, h = y2 - y1;
     const col = STATUS_COL[f.status] || '#fff';
     const pop = Math.min(1, (now - d.born) / 250), pad = (1 - pop) * 20;
-    drawCorners(ctx, x1 - pad, y1 - pad, w + pad*2, h + pad*2, col, 4*scale, t);
+    if (compact) {
+      ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, 2.2*scale); ctx.shadowColor = col; ctx.shadowBlur = 6;
+      roundRect(ctx, x1, y1, w, h, 6); ctx.stroke(); ctx.shadowBlur = 0;
+    } else drawCorners(ctx, x1 - pad, y1 - pad, w + pad*2, h + pad*2, col, 4*scale, t);
     // scanning line for detecting/verifying
-    if (f.status === 'detecting' || f.status === 'verifying') {
+    if (!compact && (f.status === 'detecting' || f.status === 'verifying')) {
       const yy = y1 + (Math.sin(t * 3.2) * 0.5 + 0.5) * h;
       const g = ctx.createLinearGradient(x1, yy - 14, x1, yy + 14);
       g.addColorStop(0, 'rgba(255,170,60,0)'); g.addColorStop(.5, col + 'cc'); g.addColorStop(1, 'rgba(255,170,60,0)');
@@ -283,34 +302,50 @@ function render(now) {
       ctx.fillStyle = col;
       (f.kps || []).forEach(([kx, ky]) => { ctx.beginPath(); ctx.arc(kx*sx, ky*sy, 2.6*scale, 0, 7); ctx.fill(); });
     }
-    if (f.status === 'verifying' || (f.status === 'detecting' && f.progress > 0)) {
+    if (!compact && (f.status === 'verifying' || (f.status === 'detecting' && f.progress > 0))) {
       const R = Math.max(14, w * 0.12) , cx = x2 - R * 0.2, cy = y1 + R * 0.2;
       ctx.lineWidth = 5*scale; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
       ctx.strokeStyle = col; ctx.beginPath(); ctx.arc(cx, cy, R, -Math.PI/2, -Math.PI/2 + Math.PI*2*f.progress); ctx.stroke();
     }
     let lines, bg;
-    if (f.status === 'confirmed') {
+    const smiling = f.emotion && ['very_happy', 'smile'].includes(f.emotion.key);
+    if (mode === 'smile' && f.status === 'confirmed' && f.smile !== 'smiled') {
+      // "ยิ้มก่อน แล้วตามด้วยชื่อ": the name stays hidden until the person smiles
+      lines = ['😊 วันนี้คุณยิ้มหรือยัง?', 'ยิ้มให้กล้องหน่อยนะ แล้วจะบอกชื่อ 💛']; bg = 'rgba(219,39,119,.92)';
+    } else if (f.status === 'confirmed') {
       const ev = f.event && f.event.type === 'entry' ? ` · ครั้งที่ ${f.event.count_today}` : '';
-      lines = [`✅ ${f.name || f.pid}`, `${deptEmoji(f.dept)} ${f.dept || ''} · ${(f.score*100).toFixed(0)}%${ev}`]; bg = 'rgba(22,163,74,.92)';
+      const head = mode === 'smile' ? '😄' : mode === 'activity' && f.event && f.event.type === 'attend' ? '☑️' : '✅';
+      const sub = f.subtitle || `${deptEmoji(f.dept)} ${f.dept || ''}`;
+      lines = [`${head} ${f.name || f.pid}`, compact ? sub : `${sub} · ${(f.score*100).toFixed(0)}%${ev}`]; bg = 'rgba(22,163,74,.92)';
+    } else if (mode === 'smile' && smiling) {
+      lines = ['😄 ยิ้มสวยมาก!', f.status === 'unknown' ? 'ยังไม่มีรูปในระบบ' : 'กำลังดูว่าเป็นใคร ...']; bg = 'rgba(219,39,119,.92)';
+    } else if (compact && f.status !== 'unknown') {
+      lines = [f.status === 'verifying' ? `🔎 ${Math.round(f.progress*100)}%` : '🟧', '']; bg = f.status === 'verifying' ? 'rgba(217,119,6,.85)' : 'rgba(234,88,12,.8)';
     } else if (f.status === 'verifying') {
       lines = [`🔎 กำลังยืนยันตัวตน ${Math.round(f.progress*100)}%`, f.name ? `อาจเป็น ${f.name}?` : 'กรุณามองกล้องสักครู่ 🙂']; bg = 'rgba(217,119,6,.92)';
     } else if (f.status === 'unknown') {
-      lines = ['❓ ไม่พบในฐานข้อมูล', 'บุคคลภายนอก / ยังไม่ได้ลงทะเบียน']; bg = 'rgba(220,38,38,.92)';
+      lines = compact ? ['❓', ''] : ['❓ ไม่พบในฐานข้อมูล', 'บุคคลภายนอก / ยังไม่ได้ลงทะเบียน']; bg = 'rgba(220,38,38,.85)';
     } else {
       const q = f.quality || {};
       const tip = q.size && q.size < (CFG.min_face || 56) ? 'เดินเข้ามาใกล้อีกนิด 👣' : q.frontal !== undefined && q.frontal < .3 ? 'หันหน้าตรงกล้อง 🙂' :
         q.bright !== undefined && q.bright < 40 ? 'แสงน้อยเกินไป 💡' : 'กำลังตรวจจับใบหน้า ...';
       lines = ['🟧 พบใบหน้า', tip]; bg = 'rgba(234,88,12,.9)';
     }
+    lines = lines.filter(Boolean);
     let yb = y2;
-    if (f.emotion && f.status !== 'unknown' && CFG.emotion !== false) {
+    if (f.emotion && f.status !== 'unknown' && (CFG.emotion !== false || mode === 'smile') && !compact) {
       const below = y2 + 52*scale < canvas.height;      // no room under the box -> draw inside its bottom edge
       const hgt = moodBadge(ctx, (x1 + x2) / 2, below ? y2 + 8*scale : y2 - 46*scale, f.emotion, scale);
       if (below) yb += hgt + 8*scale;
     }
+    else if (compact && mode === 'smile' && f.emotion) { ctx.font = `${Math.round(20*scale)}px serif`; ctx.textBaseline = 'top'; ctx.fillText(f.emotion.emoji, x2 - 22*scale, y2 - 24*scale); }
     label(ctx, x1 - 2, y1 - 2, lines, bg, scale, yb);
   }
   for (const k of [...disp.keys()]) if (!seen.has(k)) disp.delete(k);
+  // smile mode: ask out loud (no name yet) when someone known is waiting for their smile
+  if (mode === 'smile' && vis.some(f => f.status === 'confirmed' && f.smile !== 'smiled') && now - (render.ask || -1e9) > 9000) {
+    render.ask = now; speak('วันนี้คุณยิ้มหรือยังคะ ยิ้มให้กล้องหน่อยนะคะ', true);
+  }
 }
 requestAnimationFrame(render);
 
@@ -321,15 +356,15 @@ function feedRender() {
   if (!feedItems.length) { el.innerHTML = '<div class="empty"><div class="e">🌤️</div>ยังไม่มีใครเข้าห้องวันนี้</div>'; return; }
   el.innerHTML = feedItems.slice(0, 60).map(e => `
     <div class="feed-item">${e.thumb ? `<img src="${faceUrl(e.thumb)}">` : `<div class="avatar" style="display:flex;align-items:center;justify-content:center;font-size:22px">${initials(e.name)}</div>`}
-      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${deptEmoji(e.dept)} ${esc(e.dept||'')} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}${e.emotion ? ` · ${esc(e.emotion)}` : ''}</div></div>
+      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${esc(subtitleOf(e))} · 🕒 ${hm(e.ts)}${e.manual ? ' · ✋' : ''}${e.emotion ? ` · ${esc(e.emotion)}` : ''}</div></div>
       <div class="c"><b>${e.count_today}</b><span>ครั้ง</span></div></div>`).join('');
 }
 async function loadToday() {
   const day = ymd(new Date());
   const [evs, persons] = await Promise.all([api.get(`/api/events?day=${day}&limit=200`), api.get('/api/persons')]);
   PERSONS = persons;
-  const th = Object.fromEntries(persons.map(p => [p.pid, p.thumb]));
-  feedItems.length = 0; evs.forEach(e => feedItems.push({...e, thumb: th[e.pid]}));
+  const by = Object.fromEntries(persons.map(p => [p.pid, p]));
+  feedItems.length = 0; evs.forEach(e => feedItems.push({...e, thumb: by[e.pid]?.thumb, subtitle: by[e.pid]?.subtitle, role: by[e.pid]?.role}));
   feedRender(); updateKpis();
 }
 function updateKpis() {
@@ -369,7 +404,7 @@ function showWelcome(ev, unknown = false) {
       <div class="pics">${ev.thumb ? `<img src="${faceUrl(ev.thumb)}">` : `<img src="/static/logo.png">`}${ev.snapshot ? `<img class="live" src="${snapUrl(ev.snapshot)}">` : ''}</div>
       <div style="min-width:0"><div class="greet">${ge} ${g}${first ? ' · คนแรกของวันนี้! 🎉' : ''}</div>
         <div class="nm">${esc(ev.name)}</div>
-        <div class="dp">${deptEmoji(ev.dept)} ${esc(ev.dept || '')} · 🕒 ${hms(ev.ts)}</div>
+        <div class="dp">${esc(subtitleOf(ev))} · 🕒 ${hms(ev.ts)}</div>
         ${ev.emo ? `<div class="mood" style="--mc:${ev.emo.color}"><span class="me">${ev.emo.emoji}</span><span>อารมณ์ตอนนี้: <b>${esc(ev.emo.label)}</b></span>
           <span class="hb" title="ระดับความสุข"><i style="width:${ev.emo.happy}%"></i></span><span class="hp">${ev.emo.happy}%</span></div>` : ''}
         <div class="dp" style="color:#E8590C">${moodLine(ev.emo) || FUN[Math.random()*FUN.length|0]}</div>
@@ -385,10 +420,20 @@ function onEvent(ev) {
     showWelcome(ev);
     chime(ev.first_of_day ? 'first' : 'ok');
     if (ev.first_of_day) confetti();
-    const nick = (ev.name || '').replace(/^(นางสาว|นาง|นาย|ว่าที่ร้อยตรี)\s*/, '').split(' ')[0];
+    const who = spokenName(ev) + (ev.role === 'student' && ev.klass ? ` ชั้น ${klassSpoken(ev.klass)}` : '');
     const k = ev.emo && ev.emo.key, cheer = ['sad', 'crying', 'worried', 'stressed'].includes(k) ? ' เป็นกำลังใจให้นะคะ' : (k === 'very_happy' ? ' วันนี้ยิ้มสดใสจังเลยค่ะ' : '');
-    speak((ev.count_today === 1 ? `${greeting()[0]}ค่ะ คุณครู${nick}` : `ยินดีต้อนรับกลับค่ะ คุณครู${nick} ครั้งที่ ${ev.count_today}`) + cheer);
+    speak((ev.count_today === 1 ? `${greeting()[0]}ค่ะ ${who}` : `ยินดีต้อนรับกลับค่ะ ${who} ครั้งที่ ${ev.count_today}`) + cheer, true);
     if (PAGE === 'dash' && !ev.demo) loadDash();
+  } else if (ev.type === 'attend') {
+    onAttend(ev);
+  } else if (ev.type === 'smile') {
+    onSmile(ev);
+  } else if (ev.type === 'mode') {
+    CFG.scan_mode = ev.mode; applyMode();
+  } else if (ev.type === 'session') {
+    loadSessionPanel();
+  } else if (ev.type === 'roster') {
+    if (PAGE === 'settings') loadRoster();
   } else if (ev.type === 'unknown') {
     showWelcome(ev, true); chime('bad');
   } else if (ev.type === 'sync') {
@@ -469,6 +514,7 @@ async function refreshStatus() {
   $('#ver').textContent = STATUS.version;
   $('#roomName').textContent = 'กลุ่มงานบริหารทั่วไป';
   $('#hudRoom').textContent = '📍 ' + (CFG.room_name || '');
+  if (refreshStatus.mode !== CFG.scan_mode) { refreshStatus.mode = CFG.scan_mode; applyMode(); }
   const g = STATUS.gallery;
   setChip('#chipAI', g.persons ? 'ok' : 'warn', g.persons ? `AI ${STATUS.model.toUpperCase()} · ${g.persons} คน` : 'AI · ยังไม่มีข้อมูลใบหน้า');
   const s = STATUS.sheet;
@@ -542,16 +588,18 @@ async function loadPeople() {
 }
 function renderPeople() {
   const q = $('#pSearch').value.trim();
-  let list = PERSONS.filter(p => (!pDept || p.dept === pDept) && (!q || p.name.includes(q)));
+  let list = PERSONS.filter(p => (!pDept || p.dept === pDept) && (!q || p.name.includes(q) || (p.klass || '') === q || (p.subtitle || '').includes(q)));
   if (pSort === 'today') list.sort((a, b) => b.today - a.today || b.total - a.total);
   else if (pSort === 'total') list.sort((a, b) => b.total - a.total);
   else if (pSort === 'name') list.sort((a, b) => a.name.replace(/^(นางสาว|นาง|นาย)/, '').localeCompare(b.name.replace(/^(นางสาว|นาง|นาย)/, ''), 'th'));
   $('#pCount').textContent = list.length;
-  $('#people').innerHTML = list.map(p => `<div class="pcard ${p.enabled === false ? 'off' : ''}" data-pid="${esc(p.pid)}">
+  const MAX = 400, more = list.length - MAX;      // thousands of students: draw the first 400, search for the rest
+  if (more > 0) list = list.slice(0, MAX);
+  $('#people').innerHTML = (more > 0 ? `<div class="small muted" style="grid-column:1/-1">แสดง ${MAX} คนแรก จาก ${MAX + more} คน · พิมพ์ชื่อหรือห้อง (เช่น ม.1/2) ในช่องค้นหา</div>` : '') + list.map(p => `<div class="pcard ${p.enabled === false ? 'off' : ''}" data-pid="${esc(p.pid)}">
     <div class="ph">${p.thumb ? `<img loading="lazy" src="${faceUrl(p.thumb)}">` : `<div class="ini">${initials(p.name)}</div>`}
       <div class="tag">${!p.faces ? '<span class="badge r">⚠️ ไม่พบใบหน้า</span>' : ''}${p.outliers?.length ? '<span class="badge y">🧐 รูปแปลก</span>' : ''}${p.enabled === false ? '<span class="badge">⏸️ ปิด</span>' : ''}</div>
       ${p.today ? `<div class="today">🚪 วันนี้ ${p.today}</div>` : ''}</div>
-    <div class="bd"><div class="nm">${esc(p.name)}</div><div class="dp">${deptEmoji(p.dept)} ${esc(p.dept)}</div>
+    <div class="bd"><div class="nm">${esc(p.name)}</div><div class="dp">${p.subtitle ? esc(p.subtitle) : `${deptEmoji(p.dept)} ${esc(p.dept)}`}</div>
       <div class="st"><span>🖼️ ${p.faces}/${p.photos}</span><span>🏆 ${p.total} ครั้ง</span>${p.last ? `<span>🕒 ${new Date(p.last*1000).toLocaleDateString('th-TH',{day:'numeric',month:'short'})}</span>` : ''}</div></div></div>`).join('')
     || '<div class="empty" style="grid-column:1/-1"><div class="e">🔍</div>ไม่พบบุคลากร — ลองกด 🔄 ซิงก์จาก Drive</div>';
   $$('#people .pcard').forEach(c => c.onclick = () => personModal(c.dataset.pid));
@@ -680,6 +728,8 @@ function fillSettings() {
   $('#sheetStatus').innerHTML = `📬 ส่งแล้ว ${s.sent || 0} · รอส่ง ${s.pending || 0} · ล้มเหลว ${s.failed || 0}${s.last_error ? `<br>⚠️ ${esc(s.last_error)}` : ''}`;
   const sy = STATUS.sync || {};
   $('#syncMsg').textContent = sy.message || 'พร้อม';
+  $('#rosterUrls').value = (CFG.roster_urls || []).join('\n');
+  loadRoster();
 }
 function segSet(id, v) { $$(id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
 function segGet(id) { return $(id + ' button.on')?.dataset.v; }
@@ -696,6 +746,7 @@ function collectSettings() {
     const k = el.dataset.k;
     b[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.type === 'range') ? Number(el.value) : el.value;
   });
+  b.roster_urls = $('#rosterUrls').value.split(/\s+/).filter(u => u.startsWith('http'));
   b.import_mode = segGet('#sImportMode'); b.camera_mode = segGet('#sCamMode'); b.rec_model = segGet('#sModel'); b.det_size = Number(segGet('#sDet'));
   return b;
 }
@@ -762,6 +813,160 @@ $('#btnResetAdaptive').onclick = async () => { if (await confirmBox('♻️', '�
 $('#btnTestWelcome').onclick = () => {
   const p = PERSONS[Math.random() * PERSONS.length | 0] || {name: 'คุณครูทดสอบ ใจดี', dept: 'กลุ่มงานบริหารทั่วไป'};
   onEvent({type: 'entry', name: p.name, dept: p.dept, thumb: p.thumb, ts: Date.now()/1000, count_today: 1 + (Math.random()*3|0), count_total: 12, score: .72, first_of_day: true, demo: true, pid: '__demo', day: ''});
+};
+
+
+/* ================================================================== v1.4 scan mode menu */
+const MODE_TH = {activity: '📋 เช็คชื่อกิจกรรม', room: '🚪 ใครเข้าห้องบ้าง', smile: '😊 วันนี้คุณยิ้มหรือยัง?'};
+function applyMode() {
+  const m = CFG.scan_mode || 'room';
+  $$('#modeBar button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $$('[data-side]').forEach(el => el.classList.toggle('hidden', el.dataset.side !== m));
+  $('#hudMode').textContent = MODE_TH[m] || '';
+  if (m === 'activity') loadSessionPanel();
+  if (m === 'smile') loadSmiles();
+}
+$$('#modeBar button').forEach(b => b.onclick = async () => {
+  try {
+    const r = await api.post('/api/mode', {mode: b.dataset.m});
+    CFG.scan_mode = r.mode; applyMode();
+    toast(MODE_TH[r.mode].split(' ')[0], 'เปลี่ยนเป็น ' + MODE_TH[r.mode].slice(2), r.mode === 'activity' ? 'เลือกกิจกรรมและห้อง แล้วกด ▶️ เริ่มเช็คชื่อ' : '', 'ok');
+  } catch (e) { toast('🔒', 'เปลี่ยนโหมดไม่ได้', esc(e.message), 'err'); }
+});
+
+/* ---- 1. activity check-in */
+let SESSION = null, actTab = 'present';
+$$('#actKind button').forEach(b => b.onclick = () => segSet('#actKind', b.dataset.v));
+$$('#actTab button').forEach(b => b.onclick = () => { actTab = b.dataset.v; segSet('#actTab', actTab); renderSession(); });
+async function loadSessionPanel() {
+  const r = await api.get('/api/session').catch(() => null);
+  if (!r) return;
+  SESSION = r.session;
+  $('#classList').innerHTML = [...new Set(r.classes.map(c => c.split('/')[0]))].concat(r.classes).map(c => `<option value="${esc(c)}">`).join('');
+  renderSession();
+}
+function renderSession() {
+  const run = !!SESSION;
+  $('#actForm').classList.toggle('hidden', run); $('#actRun').classList.toggle('hidden', !run);
+  if (!run) return;
+  const att = SESSION.attendance || [], absent = SESSION.absent || [], exp = SESSION.expected || 0;
+  $('#actName').textContent = `📋 ${SESSION.kind || ''}${SESSION.title ? ' · ' + SESSION.title : ''}`;
+  $('#actInfo').textContent = `เริ่ม ${hm(SESSION.started)} น.` + (SESSION.classes?.length ? ` · ชั้น ${SESSION.classes.join(', ')} (${exp} คน)` : ' · ทุกคนที่กล้องเห็น');
+  $('#actPresent').textContent = att.length;
+  $('#actAbsent').textContent = exp ? absent.length : '-';
+  $('#actBar').style.width = exp ? `${Math.min(100, 100 * (exp - absent.length) / exp)}%` : '0%';
+  const item = (a, ab) => `<div class="feed-item ${ab ? 'absent' : ''}" data-pid="${esc(a.pid)}" data-name="${esc(a.name)}" data-klass="${esc(a.klass || '')}" data-no="${esc(a.no || '')}">
+      ${a.thumb ? `<img loading="lazy" src="${faceUrl(a.thumb)}">` : `<div class="avatar" style="display:flex;align-items:center;justify-content:center;font-size:20px">${initials(bareName(a.name))}</div>`}
+      <div style="min-width:0"><div class="n">${a.no ? `<span class="muted">${esc(a.no)}.</span> ` : ''}${esc(a.name)}</div>
+        <div class="s">${a.klass ? '🎒 ' + esc(a.klass) : esc(a.dept || '')}${ab ? (a.has_face ? '' : ' · ⚠️ ยังไม่มีรูป') : ` · 🕒 ${hm(a.ts)}${a.manual ? ' · ✋' : ''}`}</div></div>
+      <div class="tick">${ab ? '✋ แตะเพื่อเช็คเอง' : '✅'}</div></div>`;
+  const list = actTab === 'present' ? [...att].reverse().map(a => item(a, false)) : absent.map(a => item(a, true));
+  $('#actList').innerHTML = list.join('') || `<div class="empty"><div class="e">${actTab === 'present' ? '👀' : '🎉'}</div>${actTab === 'present' ? 'ให้ทุกคนมองกล้องสักครู่' : exp ? 'มาครบทุกคนแล้ว!' : 'ไม่ได้ระบุห้อง จึงไม่มีรายชื่อที่ต้องมา'}</div>`;
+  $$('#actList .feed-item.absent').forEach(el => el.onclick = async () => {
+    if (!(await confirmBox('✋', 'เช็คชื่อด้วยตนเอง?', `${esc(el.dataset.name)} ${esc(el.dataset.klass)}`, '✅ มาแล้ว'))) return;
+    const r = await api.post('/api/session/manual', {pid: el.dataset.pid, name: el.dataset.name, klass: el.dataset.klass, no: el.dataset.no});
+    SESSION = r.session; renderSession();
+  });
+}
+$('#actStart').onclick = async () => {
+  const classes = $('#actClasses').value.split(/[,\s]+/).filter(Boolean);
+  try {
+    const r = await api.post('/api/session/start', {kind: segGet('#actKind'), title: $('#actTitle').value.trim(), classes});
+    SESSION = r.session; actTab = 'present'; segSet('#actTab', 'present'); renderSession(); chime('ok');
+    toast('📋', 'เริ่มเช็คชื่อแล้ว', 'ให้นักเรียนหันหน้าเข้าหากล้อง ระบบจะเช็คชื่อให้อัตโนมัติ', 'ok');
+  } catch (e) { toast('❌', 'เริ่มเช็คชื่อไม่ได้', esc(e.message), 'err'); }
+};
+$('#actStop').onclick = async () => {
+  if (!(await confirmBox('⏹️', 'จบการเช็คชื่อ?', `มาแล้ว ${SESSION?.attendance?.length || 0} คน · ดาวน์โหลด CSV ได้ทั้งก่อนและหลังจบ`, 'จบเลย'))) return;
+  const sid = SESSION.id, r = await api.post('/api/session/stop');
+  SESSION = null; renderSession();
+  $('#actLast').innerHTML = `ครั้งล่าสุด: มา ${r.session?.present ?? 0} คน · <a href="/api/sessions/${sid}/export.csv">⬇️ ดาวน์โหลด CSV</a>`;
+};
+$('#actCsv').onclick = () => { if (SESSION) location.href = `/api/sessions/${SESSION.id}/export.csv`; };
+let attTimer;
+function onAttend(ev) {
+  if (!SESSION || ev.session_id !== SESSION.id) return;
+  chime('ok');
+  if (CFG.activity_voice) speak(spokenName(ev), true);
+  SESSION.attendance = [...(SESSION.attendance || []), ev];
+  SESSION.absent = (SESSION.absent || []).filter(a => a.pid !== ev.pid);
+  clearTimeout(attTimer); attTimer = setTimeout(renderSession, 250);    // a crowd checks in many at once
+}
+
+/* ---- 3. smile */
+let SMILES = [];
+async function loadSmiles() {
+  const r = await api.get('/api/smiles').catch(() => null);
+  if (!r) return;
+  SMILES = r.smiles; renderSmiles(r);
+}
+function renderSmiles(r) {
+  $('#smCount').textContent = r ? r.count : SMILES.length;
+  if (r) $('#smAvg').textContent = r.happy_avg != null ? r.happy_avg + '%' : '-';
+  $('#smFeed').innerHTML = SMILES.slice(0, 60).map(e => `<div class="feed-item">${e.snapshot ? `<img src="${snapUrl(e.snapshot)}">` : e.thumb ? `<img src="${faceUrl(e.thumb)}">` : '<div class="avatar"></div>'}
+      <div style="min-width:0"><div class="n">${esc(e.name)}</div><div class="s">${e.role === 'student' ? '🎒 ' + esc(e.klass || 'นักเรียน') : esc(e.dept || '')} · 🕒 ${hm(e.ts)}</div></div>
+      <div class="c"><b>${e.happy ?? '-'}</b><span>% สุข</span></div></div>`).join('')
+    || '<div class="empty"><div class="e">😊</div>ยังไม่มีใครยิ้มให้กล้องวันนี้</div>';
+}
+function onSmile(ev) {
+  const el = $('#welcome'); clearTimeout(welcomeTimer);
+  el.className = 'welcome smile';
+  el.innerHTML = `<div class="emo">${ev.emo?.emoji || '😄'}</div>
+    <div class="pics">${ev.thumb ? `<img src="${faceUrl(ev.thumb)}">` : ''}${ev.snapshot ? `<img class="live" src="${snapUrl(ev.snapshot)}">` : ''}</div>
+    <div style="min-width:0"><div class="greet">ยิ้มสวยมาก! 😊</div><div class="nm">${esc(ev.name)}</div>
+      <div class="dp">${esc(subtitleOf(ev))}</div>
+      ${ev.emo ? `<div class="mood" style="--mc:${ev.emo.color}"><span class="me">${ev.emo.emoji}</span><span>ระดับความสุข</span>
+        <span class="hb"><i style="width:${ev.emo.happy}%"></i></span><span class="hp">${ev.emo.happy}%</span></div>` : ''}
+      <div class="dp" style="color:#DB2777">${ev.first_today ? `รอยยิ้มที่ ${ev.smiles_today} ของวันนี้ 🌈` : 'ยิ้มอีกแล้ว ใจดีจัง 💛'}</div></div>`;
+  requestAnimationFrame(() => el.classList.add('show'));
+  welcomeTimer = setTimeout(() => el.classList.remove('show'), 5000);
+  chime('first'); if (ev.first_today) confetti(70);
+  // smile first, then the name
+  speak(`ยิ้มสวยมากค่ะ ${spokenName(ev)}`, true);
+  if (ev.first_today) { SMILES.unshift({...ev}); renderSmiles({count: ev.smiles_today, happy_avg: null}); loadSmiles(); }
+}
+
+/* ---- roster settings */
+async function loadRoster() {
+  const r = await api.get('/api/roster').catch(() => null);
+  if (!r) return;
+  const s = r.stats, l = r.linked;
+  $('#rosterStatus').innerHTML = `📚 ในรายชื่อ: นักเรียน <b>${s.students}</b> คน (${s.classes} ห้อง) · บุคลากร <b>${s.staff}</b> คน<br>
+    🔗 ใบหน้าในระบบ ${l.persons} คน · จับคู่กับรายชื่อได้ <b>${l.in_roster}</b> คน · เป็นนักเรียน ${l.students} คน` +
+    (s.updated ? `<br>🕒 อัปเดต ${new Date(s.updated * 1000).toLocaleString('th-TH')}` : '');
+  loadRoster.miss = r.not_in_roster;
+}
+$('#btnRosterImport').onclick = async () => {
+  const urls = $('#rosterUrls').value.split(/\s+/).filter(u => u.startsWith('http'));
+  if (!urls.length) { toast('✍️', 'กรุณาวางลิงก์ Google Sheet ก่อน', '', 'warn'); return; }
+  toast('⬇️', 'กำลังนำเข้ารายชื่อ ...');
+  try {
+    const r = await api.post('/api/roster/import', {urls});
+    toast('🎉', 'นำเข้ารายชื่อแล้ว', `นักเรียน ${r.students} · บุคลากร ${r.staff} · จับคู่กับใบหน้าได้ ${r.linked.in_roster} คน` +
+      (r.errors.length ? `<br>⚠️ ${esc(r.errors.join(' | '))}` : ''), r.errors.length ? 'warn' : 'ok', 9000);
+    loadRoster();
+  } catch (e) { toast('❌', 'นำเข้าไม่สำเร็จ', esc(e.message), 'err', 12000); }
+};
+$('#btnRosterUpload').onclick = () => $('#rosterFile').click();
+$('#rosterFile').onchange = async () => {
+  for (const f of $('#rosterFile').files) {
+    const r = await authFetch(`/api/roster/upload?filename=${encodeURIComponent(f.name)}`, {method: 'POST', body: f});
+    if (r.ok) { const j = await r.json(); toast('🎉', `นำเข้า ${esc(f.name)}`, `นักเรียน ${j.students} · บุคลากร ${j.staff} · จับคู่กับใบหน้าได้ ${j.linked.in_roster} คน`, 'ok', 8000); }
+    else toast('❌', esc(f.name), esc(await errText(r)), 'err', 9000);
+  }
+  $('#rosterFile').value = ''; loadRoster();
+};
+$('#btnRosterMiss').onclick = () => {
+  const m = loadRoster.miss || [];
+  modal('🔎 ใบหน้าที่ยังไม่พบในรายชื่อ', m.length ? `<p class="small muted">ตรวจการสะกดชื่อไฟล์รูปให้ตรงกับในรายชื่อ (ไม่ต้องตรงคำนำหน้า/ช่องว่าง)</p><div class="small" style="columns:2">${m.map(esc).join('<br>')}</div>`
+    : '<p>🎉 ทุกใบหน้าจับคู่กับรายชื่อได้แล้ว</p>', [{label: 'ปิด', cls: 'ghost'}]);
+};
+$('#btnImportStudents').onclick = async () => {
+  await saveSettings(true);
+  try {
+    const r = await api.post('/api/sync/students');
+    r.ok ? toast('☁️', 'เริ่มนำเข้ารูปนักเรียน', 'ดูความคืบหน้าด้านบน · หลายพันรูปอาจใช้เวลานาน', 'ok') : toast('⏳', esc(r.message), '', 'warn');
+  } catch (e) { toast('❌', 'นำเข้าไม่ได้', esc(e.message), 'err'); }
 };
 
 /* ================================================================== theme + kiosk */

@@ -55,6 +55,11 @@
 <main>
   <!-- ============================================================ LIVE -->
   <section class="page" id="page-live">
+    <div class="modes" id="modeBar">
+      <button data-m="activity"><span class="me">📋</span><span><b>1. เช็คชื่อกิจกรรม</b><small>หน้าเสาธง · พัฒนาผู้เรียน · เรียนรายวิชา</small></span></button>
+      <button data-m="room"><span class="me">🚪</span><span><b>2. ใครเข้าห้องบ้าง</b><small>ตรวจคนเข้าห้อง พร้อมเสียงอ่านชื่อ</small></span></button>
+      <button data-m="smile"><span class="me">😊</span><span><b>3. วันนี้คุณยิ้มหรือยัง?</b><small>วัดความสุข · ยิ้มก่อน แล้วบอกชื่อ</small></span></button>
+    </div>
     <div class="live">
       <div>
         <div class="stage" id="stage">
@@ -65,7 +70,7 @@
             <span class="h" id="hudRoom">📍 ห้องกลุ่มงานบริหารทั่วไป</span>
             <span class="h" id="hudFaces">👤 0 ใบหน้า</span>
           </div>
-          <div class="hud hud-r"><span class="h" id="hudFps">⚡ -- fps</span></div>
+          <div class="hud hud-r"><span class="h" id="hudMode"></span><span class="h" id="hudFps">⚡ -- fps</span></div>
           <div class="placeholder" id="placeholder">
             <div class="big">📷</div>
             <div style="font-size:20px;font-weight:600">กำลังเชื่อมต่อกล้อง ...</div>
@@ -81,10 +86,52 @@
           <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยันตัวตน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล</span>
         </div>
       </div>
-      <div class="side">
+      <div class="side hidden" data-side="activity">
+        <div class="card" id="actForm">
+          <h3>📋 เริ่มเช็คชื่อ</h3>
+          <div class="field"><label>กิจกรรม</label>
+            <div class="seg wrap" id="actKind">
+              <button data-v="กิจกรรมหน้าเสาธง" class="on">🇹🇭 หน้าเสาธง</button><button data-v="กิจกรรมพัฒนาผู้เรียน">🌱 พัฒนาผู้เรียน</button>
+              <button data-v="การเรียนรายวิชา">📚 รายวิชา</button><button data-v="กิจกรรมอื่นๆ">✨ อื่นๆ</button>
+            </div></div>
+          <div class="field"><label>ชื่อวิชา / กิจกรรม (ไม่ใส่ก็ได้)</label><input type="text" id="actTitle" placeholder="เช่น คณิตศาสตร์ ค21101 · ลูกเสือ · ชุมนุมดนตรี"></div>
+          <div class="field"><label>ชั้น/ห้องที่ต้องมา (ไม่ใส่ = ทุกคน)</label><input type="text" id="actClasses" list="classList" placeholder="เช่น ม.1/2  หรือ  ม.1/2, ม.1/3  หรือ  ม.1 (ทั้งระดับ)">
+            <datalist id="classList"></datalist>
+            <span class="hint">ระบบจะแสดงรายชื่อคนที่ยังไม่มา จากไฟล์รายชื่อนักเรียน</span></div>
+          <button class="btn pri" id="actStart" style="width:100%">▶️ เริ่มเช็คชื่อ</button>
+          <div class="small muted" id="actLast" style="margin-top:10px"></div>
+        </div>
+        <div class="card hidden" id="actRun" style="flex:1;display:flex;flex-direction:column;min-height:0">
+          <h3 style="margin-bottom:4px"><span id="actName">📋 เช็คชื่อ</span></h3>
+          <div class="small muted" id="actInfo"></div>
+          <div class="kpis" style="margin:10px 0">
+            <div class="kpi k3"><div class="e">✅</div><div class="v" id="actPresent">0</div><div class="l">มาแล้ว</div></div>
+            <div class="kpi k6"><div class="e">⏳</div><div class="v" id="actAbsent">-</div><div class="l">ยังไม่พบ</div></div>
+          </div>
+          <div class="progress"><i id="actBar"></i></div>
+          <div class="seg" id="actTab" style="margin:10px 0"><button data-v="present" class="on">✅ มาแล้ว</button><button data-v="absent">⏳ ยังไม่พบ</button></div>
+          <div class="feed att" id="actList" style="flex:1"></div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn danger" id="actStop">⏹️ จบการเช็คชื่อ</button>
+            <button class="btn" id="actCsv">⬇️ CSV</button>
+          </div>
+        </div>
+      </div>
+      <div class="side hidden" data-side="smile">
+        <div class="smile-hero"><div class="sh-e">😊</div><div><b>วันนี้คุณยิ้มหรือยัง?</b><div class="small">ยิ้มให้กล้อง แล้วระบบจะบอกชื่อคุณ 💛</div></div></div>
+        <div class="kpis">
+          <div class="kpi k3"><div class="e">😄</div><div class="v" id="smCount">0</div><div class="l">คนยิ้มวันนี้</div></div>
+          <div class="kpi k5"><div class="e">💛</div><div class="v" id="smAvg">-</div><div class="l">ระดับความสุขเฉลี่ย</div></div>
+        </div>
+        <div class="card" style="flex:1">
+          <h3>🌈 รอยยิ้มล่าสุด <span class="sub">วันนี้</span></h3>
+          <div class="feed" id="smFeed"><div class="empty"><div class="e">😊</div>ยังไม่มีใครยิ้มให้กล้องวันนี้</div></div>
+        </div>
+      </div>
+      <div class="side" data-side="room">
         <div class="kpis">
           <div class="kpi k1"><div class="e">🚪</div><div class="v" id="kEntries">0</div><div class="l">ครั้งที่เข้าห้องวันนี้</div></div>
-          <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="kUnique">0</div><div class="l">บุคลากร (ไม่ซ้ำ)</div></div>
+          <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="kUnique">0</div><div class="l">คน (ไม่ซ้ำ)</div></div>
         </div>
         <div class="card" style="flex:1">
           <h3>🔔 เข้าห้องล่าสุด <span class="sub" id="feedSub">วันนี้</span></h3>
@@ -214,6 +261,31 @@
           <div class="field" data-mode="apps_script"><span class="hint">⚡ ใช้ Apps Script URL และ TOKEN ในการ์ด 📗 Google Sheet · เหมาะกับโฟลเดอร์ที่ไม่ได้แชร์สาธารณะ</span></div>
           <button class="btn" id="btnImport">☁️⬇️ นำเข้าจาก Google Drive</button>
         </details>
+      </div>
+
+      <div class="card">
+        <h3>🎒 รายชื่อนักเรียนและบุคลากร</h3>
+        <p class="small muted" style="margin-top:0">ใช้บอกว่าใบหน้าคือใคร: <b>นักเรียน</b> แสดงชื่อ-สกุล + ชั้น/ห้อง + เลขที่ ·
+          <b>ครู/บุคลากร</b> แสดงชื่อ-สกุล + กลุ่มสาระการเรียนรู้ + ตำแหน่ง · เก็บไว้ในเครื่องนี้เท่านั้น 🔒
+          (ระบบอ่านเฉพาะ ชื่อ ชั้น เลขที่ รหัสนักเรียน กลุ่มสาระ ตำแหน่ง ไม่อ่านวันเกิด/เลขบัตรประชาชน/เบอร์โทร)</p>
+        <div class="field"><label>ลิงก์ Google Sheet / ไฟล์ Excel บน Drive (บรรทัดละ 1 ลิงก์)</label>
+          <textarea id="rosterUrls" rows="3" placeholder="https://docs.google.com/spreadsheets/d/..."></textarea>
+          <span class="hint">ต้องแชร์แบบ "ทุกคนที่มีลิงก์ดูได้" · ถ้าไม่ได้แชร์ ให้ดาวน์โหลดเป็น .xlsx แล้วกด 📤 อัปโหลดไฟล์</span></div>
+        <div class="row"><button class="btn pri" id="btnRosterImport">⬇️ นำเข้ารายชื่อจากลิงก์</button>
+          <button class="btn" id="btnRosterUpload">📤 อัปโหลดไฟล์ .xlsx / .csv</button><input type="file" id="rosterFile" accept=".xlsx,.csv" multiple hidden>
+          <button class="btn ghost" id="btnRosterMiss">🔎 ดูชื่อที่ยังจับคู่ไม่ได้</button></div>
+        <div class="small muted" id="rosterStatus" style="margin-top:10px"></div>
+        <h3 style="margin-top:20px">🖼️ รูปนักเรียนจาก Google Drive</h3>
+        <div class="field"><label>ลิงก์โฟลเดอร์รูปนักเรียน (โฟลเดอร์ ม.1 … ม.6 › ม.1-1 … › ด.ญ.ชื่อ นามสกุล.jpg)</label>
+          <input type="text" data-k="student_drive_folder" placeholder="https://drive.google.com/drive/folders/...">
+          <span class="hint">นำเข้าไว้ในโฟลเดอร์ย่อย "นักเรียน" ของโฟลเดอร์รูปในเครื่อง · ชั้น/ห้องอ่านจากชื่อโฟลเดอร์ · ครั้งแรกอาจใช้เวลานาน (หลายพันรูป)</span></div>
+        <button class="btn" id="btnImportStudents">☁️⬇️ นำเข้ารูปนักเรียน</button>
+        <h3 style="margin-top:20px">🎛️ โหมดการทำงาน</h3>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="activity_voice"><i></i></span> 📋 เช็คชื่อกิจกรรม: อ่านชื่อทุกคนที่เช็คชื่อได้ (ปิดไว้ถ้าคนเยอะ)</label></div>
+        <div class="field"><label>📋 ขนาดใบหน้าขั้นต่ำตอนเช็คชื่อกลุ่มใหญ่: <b id="v_activity_min_face"></b> px</label><input type="range" min="28" max="80" step="2" data-k="activity_min_face">
+          <span class="hint">ต่ำ = จับหน้าคนที่อยู่ไกลได้ แต่แม่นน้อยลง</span></div>
+        <div class="field"><label>😊 ต้องยิ้มชัดแค่ไหนถึงนับว่ายิ้ม: <b id="v_smile_threshold"></b></label><input type="range" min="0.3" max="0.9" step="0.05" data-k="smile_threshold">
+          <span class="hint">สูง = ต้องยิ้มกว้าง ๆ · ต่ำ = ยิ้มนิดเดียวก็นับ</span></div>
       </div>
 
       <div class="card">
