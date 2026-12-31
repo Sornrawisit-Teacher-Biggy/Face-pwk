@@ -22,8 +22,12 @@ ARCFACE_DST = np.array(
 
 def _providers():
     avail = ort.get_available_providers()
-    order = ["CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider",
-             "CPUExecutionProvider"]
+    order = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+    # CoreML (macOS) runs in reduced precision and handles the detector's dynamic input size
+    # poorly, which shifts embeddings away from the ones made at enrollment. CPU is exact and
+    # fast enough on Apple Silicon, so CoreML is opt-in only.
+    if os.environ.get("FACEPWK_COREML") == "1":
+        order.insert(0, "CoreMLExecutionProvider")
     return [p for p in order if p in avail] or avail
 
 
@@ -180,6 +184,63 @@ def _fake_kps(b):
     return np.array([[x1 + .3 * w, y1 + .4 * h], [x1 + .7 * w, y1 + .4 * h],
                      [x1 + .5 * w, y1 + .6 * h], [x1 + .35 * w, y1 + .8 * h],
                      [x1 + .65 * w, y1 + .8 * h]], dtype=np.float32)
+
+
+def kps_plausible(kps: np.ndarray, bbox) -> bool:
+    """Reject landmark sets that cannot belong to an upright face (bad detections, blur,
+    heavy occlusion). Mis-placed landmarks are the main cause of a wrong-person match,
+    because the aligned crop no longer shows the face the way ArcFace expects."""
+    k = np.asarray(kps, np.float32)
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    w, h = max(x2 - x1, 1.0), max(y2 - y1, 1.0)
+    pad = 0.15
+    if not ((k[:, 0] > x1 - pad * w).all() and (k[:, 0] < x2 + pad * w).all()
+            and (k[:, 1] > y1 - pad * h).all() and (k[:, 1] < y2 + pad * h).all()):
+        return False
+    le, re, nose, lm, rm = k
+    eye_d = float(np.linalg.norm(re - le))
+    if eye_d < 0.18 * w:                       # eyes collapsed together -> profile / garbage
+        return False
+    ang = abs(np.degrees(np.arctan2(re[1] - le[1], re[0] - le[0])))
+    if ang > 50:                               # head rolled too far (or eyes swapped)
+        return False
+    # in the face's own frame the eyes must be above the nose, the nose above the mouth
+    ux = (re - le) / (eye_d + 1e-6)
+    uy = np.array([-ux[1], ux[0]], np.float32)
+    eye_y = float(((le + re) / 2) @ uy)
+    return eye_y < float(nose @ uy) < float(((lm + rm) / 2) @ uy)
+
+
+def refine_face(detector: "SCRFD", img: np.ndarray, bbox, size: int = 192) -> "Face | None":
+    """Re-detect one face with the accurate detector on a small crop around ``bbox``.
+
+    The live stream uses the light SCRFD-500M detector for speed, but its landmarks are
+    sometimes far off, which wrecks alignment. Running SCRFD-10G only on the face region
+    (192 px instead of the whole frame) costs ~10 ms and gives the same landmarks that the
+    staff photos were enrolled with, so live and enrolled embeddings are comparable."""
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    half = max(x2 - x1, y2 - y1)               # crop = 2x the face, face fills ~half
+    H, W = img.shape[:2]
+    a, b = int(max(cx - half, 0)), int(max(cy - half, 0))
+    c, d = int(min(cx + half, W)), int(min(cy + half, H))
+    crop = img[b:d, a:c]
+    if crop.shape[0] < 16 or crop.shape[1] < 16:
+        return None
+    faces = detector.detect(crop, size, 0.45)
+    if not faces:
+        return None
+    off = np.array([a, b], np.float32)
+    best, best_v = None, 0.0
+    for f in faces:
+        fb = f.bbox + np.array([a, b, a, b], np.float32)
+        ix = max(0.0, min(fb[2], x2) - max(fb[0], x1))
+        iy = max(0.0, min(fb[3], y2) - max(fb[1], y1))
+        inter = ix * iy
+        v = inter / ((fb[2] - fb[0]) * (fb[3] - fb[1]) + (x2 - x1) * (y2 - y1) - inter + 1e-6)
+        if v > best_v:
+            best, best_v = Face(bbox=fb, score=f.score, kps=f.kps + off), v
+    return best if best_v >= 0.3 else None
 
 
 def imwrite(path: str, img: np.ndarray, quality: int = 88) -> bool:
