@@ -23,6 +23,16 @@ DEFAULTS = {
     "apps_script_token": "",
     "sheet_url": "https://docs.google.com/spreadsheets/d/1sBMJDCqw2HdcyJsuw-vH6yY55z4aJJekEvrHWK_CmE4/edit",
     "sheet_logging": True,
+    # --- students (v1.4): photos are imported into <photo folder>/นักเรียน/ม.1/ม.1-2/...
+    "student_drive_folder": "",          # Drive folder: ม.1 .. ม.6 / ม.1-1 .. / "ด.ญ.ชื่อ นามสกุล.jpg"
+    # --- roster: Google Sheet / Excel links with names, classes, subject groups, positions
+    "roster_urls": [],                   # list of links (shared as "anyone with the link")
+    # --- scan mode menu
+    "scan_mode": "room",                 # activity (check-in) | room (who came in, spoken) | smile
+    "activity_det_size": 640,            # crowd: look at the frame in more detail
+    "activity_min_face": 40,             # crowd: accept smaller (farther) faces
+    "activity_voice": False,             # say each name while checking in (off: a crowd is noisy)
+    "smile_threshold": 0.5,              # how sure the model must be that the person smiles
     # --- camera
     "camera_mode": "server",             # server (OpenCV on this PC) | browser (webcam in the page)
     "camera_source": "0",                # webcam index or rtsp/http url

@@ -29,6 +29,31 @@ CREATE TABLE IF NOT EXISTS unknowns (
   snapshot TEXT, best_pid TEXT, best_score REAL
 );
 CREATE INDEX IF NOT EXISTS ix_unknowns_day ON unknowns(day);
+CREATE TABLE IF NOT EXISTS checkin_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  started REAL NOT NULL, ended REAL,
+  day TEXT NOT NULL,
+  kind TEXT, title TEXT, classes TEXT
+);
+CREATE TABLE IF NOT EXISTS attendance (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  pid TEXT NOT NULL,
+  name TEXT, role TEXT, klass TEXT, no TEXT, dept TEXT,
+  score REAL, snapshot TEXT, emotion TEXT, happy INTEGER, manual INTEGER DEFAULT 0,
+  UNIQUE(session_id, pid)
+);
+CREATE INDEX IF NOT EXISTS ix_att_session ON attendance(session_id);
+CREATE TABLE IF NOT EXISTS smiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL, day TEXT NOT NULL,
+  pid TEXT NOT NULL,
+  name TEXT, role TEXT, klass TEXT, dept TEXT,
+  happy INTEGER, snapshot TEXT,
+  UNIQUE(day, pid)
+);
+CREATE INDEX IF NOT EXISTS ix_smiles_day ON smiles(day);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL, payload TEXT NOT NULL,
@@ -149,6 +174,94 @@ class DB:
                 "all_time": total, "first": first[0] if first else None, "peak_hour": peak,
                 "people_today": self.counts_by_person(day=day),
                 "moods": moods, "happy_avg": round(hp) if hp is not None else None}
+
+    # ------------------------------------------------------------------ activity attendance
+    def start_session(self, kind: str, title: str, classes: list) -> dict:
+        now = time.time()
+        self.x("UPDATE checkin_sessions SET ended=? WHERE ended IS NULL", (now,))
+        sid = self.x("INSERT INTO checkin_sessions(started,day,kind,title,classes) VALUES(?,?,?,?,?)",
+                     (now, day_of(now), kind, title, json.dumps(classes, ensure_ascii=False)))
+        return self.session(sid)
+
+    def end_session(self, sid: int):
+        self.x("UPDATE checkin_sessions SET ended=? WHERE id=? AND ended IS NULL", (time.time(), sid))
+
+    def session(self, sid) -> dict | None:
+        r = self.q("SELECT * FROM checkin_sessions WHERE id=?", (sid,))
+        if not r:
+            return None
+        r = r[0]
+        r["classes"] = json.loads(r.get("classes") or "[]")
+        r["present"] = self.q("SELECT COUNT(*) n FROM attendance WHERE session_id=?", (sid,))[0]["n"]
+        return r
+
+    def open_session(self) -> dict | None:
+        r = self.q("SELECT id FROM checkin_sessions WHERE ended IS NULL ORDER BY id DESC LIMIT 1")
+        return self.session(r[0]["id"]) if r else None
+
+    def sessions(self, limit=50) -> list[dict]:
+        rows = self.q("SELECT s.*, (SELECT COUNT(*) FROM attendance a WHERE a.session_id=s.id) present "
+                      "FROM checkin_sessions s ORDER BY id DESC LIMIT ?", (limit,))
+        for r in rows:
+            r["classes"] = json.loads(r.get("classes") or "[]")
+        return rows
+
+    def delete_session(self, sid: int):
+        self.x("DELETE FROM attendance WHERE session_id=?", (sid,))
+        self.x("DELETE FROM checkin_sessions WHERE id=?", (sid,))
+
+    def mark_present(self, sid, pid, name, role="", klass="", no="", dept="", score=None, snapshot="",
+                     emotion="", happy=None, manual=False, ts=None) -> dict | None:
+        """First sighting in a session only; returns None when already checked in."""
+        ts = ts or time.time()
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO attendance(session_id,ts,pid,name,role,klass,no,dept,score,snapshot,"
+                "emotion,happy,manual) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, ts, pid, name, role, klass, no, dept, score, snapshot, emotion, happy, int(manual)))
+            self.conn.commit()
+            if cur.rowcount == 0:
+                return None
+            n = self.conn.execute("SELECT COUNT(*) FROM attendance WHERE session_id=?", (sid,)).fetchone()[0]
+        return {"id": cur.lastrowid, "session_id": sid, "ts": ts, "pid": pid, "name": name, "role": role,
+                "klass": klass, "no": no, "dept": dept, "score": score, "snapshot": snapshot,
+                "emotion": emotion, "happy": happy, "manual": manual, "present": n}
+
+    def unmark(self, sid, pid):
+        self.x("DELETE FROM attendance WHERE session_id=? AND pid=?", (sid, pid))
+
+    def attendance(self, sid) -> list[dict]:
+        return self.q("SELECT * FROM attendance WHERE session_id=? ORDER BY ts", (sid,))
+
+    # ------------------------------------------------------------------ smiles
+    def add_smile(self, pid, name, role="", klass="", dept="", happy=None, snapshot="", ts=None) -> dict | None:
+        """One smile per person per day (the first one); returns None when already counted today."""
+        ts = ts or time.time()
+        day = day_of(ts)
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO smiles(ts,day,pid,name,role,klass,dept,happy,snapshot) VALUES(?,?,?,?,?,?,?,?,?)",
+                (ts, day, pid, name, role, klass, dept, happy, snapshot))
+            self.conn.commit()
+            if cur.rowcount == 0:
+                return None
+            n = self.conn.execute("SELECT COUNT(*) FROM smiles WHERE day=?", (day,)).fetchone()[0]
+        return {"id": cur.lastrowid, "ts": ts, "day": day, "pid": pid, "name": name, "role": role,
+                "klass": klass, "dept": dept, "happy": happy, "snapshot": snapshot, "smiles_today": n}
+
+    def smiled_today(self, pid, day=None) -> bool:
+        return bool(self.q("SELECT 1 FROM smiles WHERE day=? AND pid=?", (day or day_of(time.time()), pid)))
+
+    def smiles(self, day) -> list[dict]:
+        return self.q("SELECT * FROM smiles WHERE day=? ORDER BY ts DESC", (day,))
+
+    def smile_stats(self, day) -> dict:
+        r = self.q("SELECT COUNT(*) n, AVG(happy) a FROM smiles WHERE day=?", (day,))[0]
+        by = self.q("SELECT CASE WHEN role='student' THEN COALESCE(NULLIF(klass,''),'นักเรียน') ELSE "
+                    "COALESCE(NULLIF(dept,''),'บุคลากร') END g, COUNT(*) n FROM smiles WHERE day=? "
+                    "GROUP BY g ORDER BY n DESC LIMIT 12", (day,))
+        return {"day": day, "count": r["n"], "happy_avg": round(r["a"]) if r["a"] is not None else None,
+                "groups": by}
 
     # ------------------------------------------------------------------ outbox
     def outbox_add(self, payload: dict):
