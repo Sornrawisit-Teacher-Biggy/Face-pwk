@@ -30,7 +30,8 @@ DEFAULTS = {
     # --- scan mode menu
     "scan_mode": "room",                 # activity (check-in) | room (who came in, spoken) | smile
     "activity_det_size": 640,            # crowd: look at the frame in more detail
-    "activity_min_face": 40,             # crowd: accept smaller (farther) faces
+    "activity_min_face": 28,             # crowd: accept smaller (farther) faces
+    "activity_auto_detail": True,        # raise detection detail up to 1280 when this PC is fast enough
     "activity_min_sharpness": 10.0,      # crowd: people walking past are slightly motion-blurred
     "activity_voice": False,             # say each name while checking in (off: a crowd is noisy)
     "smile_threshold": 0.5,              # how sure the model must be that the person smiles
@@ -39,6 +40,7 @@ DEFAULTS = {
     "camera_source": "0",                # webcam index or rtsp/http url
     "camera_width": 1280,
     "camera_height": 720,
+    "camera_hd": True,                   # use Full HD when the camera supports it (falls back by itself)
     "mirror": True,
     # --- recognition
     "rec_model": "accurate",             # accurate (ArcFace R50) | fast (MobileFaceNet)
@@ -85,6 +87,11 @@ class Config(dict):
         if old == "apps_script":
             self["import_mode"] = "apps_script"
         self.pop("auto_sync_minutes", None)
+        # v1.7: config.json stores every value, so an old default has to be moved on explicitly
+        if int(self.get("config_version") or 0) < 17:
+            if self.get("activity_min_face") == 40:
+                self["activity_min_face"] = DEFAULTS["activity_min_face"]
+            self["config_version"] = 17
 
     @property
     def photo_dir(self) -> str:

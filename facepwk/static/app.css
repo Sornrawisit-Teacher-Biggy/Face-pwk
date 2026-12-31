@@ -381,3 +381,11 @@ body.on-live #chipSheet{display:none}
 .keys td{padding:4px 10px} .keys kbd{background:var(--o-50);border:1px solid var(--line);border-radius:6px;padding:1px 8px;font-family:inherit}
 @media (max-width:1250px){.stage{width:100%} .mode-pills span{display:none}}
 @media (max-width:1560px){body.on-live .chip{font-size:0;gap:0;padding:7px} body.on-live .chip .dot{margin:0}}
+/* ---- camera-turning advice (activity mode, v1.7) */
+.guide{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:3;padding:8px 18px;border-radius:999px;
+  color:#fff;font-weight:600;font-size:16px;white-space:nowrap;pointer-events:none;background:rgba(0,0,0,.6)}
+.guide[hidden]{display:none}
+.stage.fs .guide{bottom:70px;font-size:22px}
+.guide[data-state=ok]{background:rgba(22,130,70,.9)}
+.guide[data-state=wait]{background:rgba(180,85,5,.94)}
+.guide[data-state=slow],.guide[data-state=too_far]{background:rgba(190,40,40,.92)}
