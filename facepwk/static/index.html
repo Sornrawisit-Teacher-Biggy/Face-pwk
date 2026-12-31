@@ -43,6 +43,11 @@
   <button class="tab" data-page="history">📜 ประวัติการเข้า</button>
   <button class="tab" data-page="insight">🧠 ข้อมูลเชิงลึก</button>
   <button class="tab" data-page="settings">⚙️ ตั้งค่า</button>
+  <div class="mode-pills" id="modeBar" title="เลือกระบบ (กดเลข 1 2 3 บนแป้นพิมพ์ก็ได้)">
+    <button data-m="activity" title="1. เช็คชื่อกิจกรรม: หน้าเสาธง · พัฒนาผู้เรียน · เรียนรายวิชา">📋 <span>เช็คชื่อ</span></button>
+    <button data-m="room" title="2. ใครเข้าห้องบ้าง: ตรวจคนเข้าห้อง พร้อมเสียงอ่านชื่อ">🚪 <span>เข้าห้อง</span></button>
+    <button data-m="smile" title="3. วันนี้คุณยิ้มหรือยัง? ยิ้มก่อน แล้วบอกชื่อ">😊 <span>ยิ้มหรือยัง</span></button>
+  </div>
   <div class="sp"></div>
   <span class="chip" id="chipCam"><i class="dot"></i>กล้อง</span>
   <span class="chip" id="chipAI"><i class="dot"></i>AI</span>
@@ -55,11 +60,6 @@
 <main>
   <!-- ============================================================ LIVE -->
   <section class="page" id="page-live">
-    <div class="modes" id="modeBar">
-      <button data-m="activity"><span class="me">📋</span><span><b>1. เช็คชื่อกิจกรรม</b><small>หน้าเสาธง · พัฒนาผู้เรียน · เรียนรายวิชา</small></span></button>
-      <button data-m="room"><span class="me">🚪</span><span><b>2. ใครเข้าห้องบ้าง</b><small>ตรวจคนเข้าห้อง พร้อมเสียงอ่านชื่อ</small></span></button>
-      <button data-m="smile"><span class="me">😊</span><span><b>3. วันนี้คุณยิ้มหรือยัง?</b><small>วัดความสุข · ยิ้มก่อน แล้วบอกชื่อ</small></span></button>
-    </div>
     <div class="live">
       <div>
         <div class="stage" id="stage">
@@ -70,7 +70,15 @@
             <span class="h" id="hudRoom">📍 ห้องกลุ่มงานบริหารทั่วไป</span>
             <span class="h" id="hudFaces">👤 0 ใบหน้า</span>
           </div>
-          <div class="hud hud-r"><span class="h" id="hudMode"></span><span class="h" id="hudFps">⚡ -- fps</span></div>
+          <div class="hud hud-r"><span class="h" id="hudMode"></span><span class="h" id="hudFps">⚡ -- fps</span>
+            <button class="h hb" id="btnMute" title="ปิด/เปิดเสียงอ่านชื่อ (V)">🔊</button>
+            <button class="h hb" id="btnSnap" title="บันทึกภาพหน้าจอกล้อง พร้อมกรอบชื่อ (P)">📸</button>
+            <button class="h hb" id="btnFull" title="เต็มหน้าจอ (F)">⛶ เต็มจอ</button></div>
+          <div class="hint-bar hidden" id="stageHint"></div>
+          <div class="fs-top" id="fsTop"><div class="fs-clock"><b id="fsTime">--:--</b><span id="fsDate"></span></div>
+            <div class="fs-title"><img src="/static/logo.png" alt=""><div><b>Face PWK intelligent</b><span id="fsMode"></span></div></div>
+            <div class="fs-kpi" id="fsKpi"></div></div>
+          <div class="ticker" id="ticker"></div>
           <div class="placeholder" id="placeholder">
             <div class="big">📷</div>
             <div style="font-size:20px;font-weight:600">กำลังเชื่อมต่อกล้อง ...</div>
@@ -78,12 +86,12 @@
           </div>
           <div class="welcome" id="welcome"></div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <button class="btn" id="btnPause">⏸️ หยุดชั่วคราว</button>
-          <button class="btn" id="btnEnrollLive">➕ ลงทะเบียนใบหน้าจากกล้อง</button>
-          <button class="btn ghost" id="btnManual">✋ บันทึกเข้าด้วยตนเอง</button>
+        <div class="row live-ctl">
+          <button class="btn sm" id="btnPause">⏸️ หยุดชั่วคราว</button>
+          <button class="btn sm" id="btnEnrollLive">➕ ลงทะเบียนใบหน้าจากกล้อง</button>
+          <button class="btn sm ghost" id="btnManual">✋ บันทึกเข้าด้วยตนเอง</button>
           <span class="sp" style="flex:1"></span>
-          <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยันตัวตน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล</span>
+          <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยัน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล · ⌨️ <a href="#" id="lnkKeys">ปุ่มลัด</a></span>
         </div>
       </div>
       <div class="side hidden" data-side="activity">

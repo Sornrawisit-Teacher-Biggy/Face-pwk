@@ -44,6 +44,7 @@ function tick() {
   const d = new Date();
   $('#clockT').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   $('#clockD').textContent = thDate(d);
+  $('#fsTime').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`; $('#fsDate').textContent = thDate(d);
 }
 setInterval(tick, 1000); tick();
 function greeting() {
@@ -59,6 +60,7 @@ async function showPage(p) {
   if (p !== 'live' && !ME && !(await loginDialog(`เข้าสู่ระบบเพื่อเปิดหน้า "${$(`.tab[data-page="${p}"]`)?.textContent.trim() || ''}"`))) return;
   if (p === 'settings' && ME?.role !== 'admin') { toast('🔒', 'หน้าตั้งค่าสำหรับผู้ดูแลระบบเท่านั้น', 'กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ', 'err'); return; }
   PAGE = p;
+  document.body.classList.toggle('on-live', p === 'live'); wakeLock();
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.page === p));
   $$('.page').forEach(s => s.classList.toggle('hidden', s.id !== 'page-' + p));
   ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: () => { fillSettings(); loadUsers(); }}[p] || (()=>{}))();
@@ -119,7 +121,7 @@ let thVoice = null;
 function pickVoice() { thVoice = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith('th')) || null; }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 function speak(text, queue = false) {
-  if (!CFG.voice || !('speechSynthesis' in window)) return;
+  if (!CFG.voice || MUTED || !('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'th-TH'; if (thVoice) u.voice = thVoice; u.rate = CFG.voice_rate || 1;
   // queue: several people in a row are all named (a long queue is cut so the voice never lags far behind)
@@ -127,7 +129,7 @@ function speak(text, queue = false) {
   speakQ++; u.onend = u.onerror = () => { speakQ = Math.max(0, speakQ - 1); };
   speechSynthesis.speak(u);
 }
-let speakQ = 0;
+let speakQ = 0, MUTED = localStorage.getItem('fp_mute') === '1';
 const TITLE_RE = /^(ด\.ช\.|ด\.ญ\.|เด็กชาย|เด็กหญิง|นางสาว|น\.ส\.|นาง|นาย|ว่าที่\s*ร(้อยตรี|\.ต\.)(หญิง)?|ดร\.)\s*/;
 const bareName = n => (n || '').replace(TITLE_RE, '').replace(TITLE_RE, '').replace(/\s+/g, ' ').trim();
 // what the voice says: students by full name, teachers as "คุณครู" + first name
@@ -285,6 +287,7 @@ function render(now) {
     const tb = [f.bbox[0]*sx, f.bbox[1]*sy, f.bbox[2]*sx, f.bbox[3]*sy];
     let d = disp.get(f.id);
     if (!d) { d = {b: tb.slice(), born: now}; disp.set(f.id, d); }
+    if (f.status === 'confirmed' && !d.ok) { d.ok = true; burst((tb[0] + tb[2]) / 2, tb[1], f.status); }   // "got you" sparkle
     for (let i = 0; i < 4; i++) d.b[i] += (tb[i] - d.b[i]) * 0.45;
     const [x1, y1, x2, y2] = d.b, w = x2 - x1, h = y2 - y1;
     const col = STATUS_COL[f.status] || '#fff';
@@ -314,7 +317,7 @@ function render(now) {
       lines = ['😊 วันนี้คุณยิ้มหรือยัง?', 'ยิ้มให้กล้องหน่อยนะ แล้วจะบอกชื่อ 💛']; bg = 'rgba(219,39,119,.92)';
     } else if (f.status === 'confirmed') {
       const ev = f.event && f.event.type === 'entry' ? ` · ครั้งที่ ${f.event.count_today}` : '';
-      const head = mode === 'smile' ? '😄' : mode === 'activity' && f.event && f.event.type === 'attend' ? '☑️' : '✅';
+      const head = mode === 'smile' ? '😄' : mode === 'activity' && SESSION && f.event && f.event.type === 'attend' ? '☑️' : '✅';
       const sub = f.subtitle || `${deptEmoji(f.dept)} ${f.dept || ''}`;
       lines = [`${head} ${f.name || f.pid}`, compact ? sub : `${sub} · ${(f.score*100).toFixed(0)}%${ev}`]; bg = 'rgba(22,163,74,.92)';
     } else if (mode === 'smile' && smiling) {
@@ -342,6 +345,7 @@ function render(now) {
     label(ctx, x1 - 2, y1 - 2, lines, bg, scale, yb);
   }
   for (const k of [...disp.keys()]) if (!seen.has(k)) disp.delete(k);
+  drawSparks(now);
   // smile mode: ask out loud (no name yet) when someone known is waiting for their smile
   if (mode === 'smile' && vis.some(f => f.status === 'confirmed' && f.smile !== 'smiled') && now - (render.ask || -1e9) > 9000) {
     render.ask = now; speak('วันนี้คุณยิ้มหรือยังคะ ยิ้มให้กล้องหน่อยนะคะ', true);
@@ -372,6 +376,7 @@ function updateKpis() {
   const today = feedItems.filter(e => e.day === day);
   $('#kEntries').textContent = today.length;
   $('#kUnique').textContent = new Set(today.map(e => e.pid)).size;
+  fsKpi();
 }
 let welcomeTimer;
 const FUN = ['ขอให้เป็นวันที่ดีนะคะ 🌈','วันนี้ดูสดใสมาก ✨','ยิ้มสวยมากเลย 😊','พร้อมลุยงานแล้ว 💪','ดื่มน้ำเยอะ ๆ นะคะ 💧',
@@ -417,7 +422,7 @@ function showWelcome(ev, unknown = false) {
 function onEvent(ev) {
   if (ev.type === 'entry') {
     if (!ev.demo) { feedItems.unshift(ev); feedRender(); updateKpis(); }
-    showWelcome(ev);
+    showWelcome(ev); tick2(ev, `ครั้งที่ ${ev.count_today}`);
     chime(ev.first_of_day ? 'first' : 'ok');
     if (ev.first_of_day) confetti();
     const who = spokenName(ev) + (ev.role === 'student' && ev.klass ? ` ชั้น ${klassSpoken(ev.klass)}` : '');
@@ -460,7 +465,7 @@ function onEvent(ev) {
 /* ================================================================== live buttons */
 $('#btnPause').onclick = async () => {
   const r = await api.post('/api/pause', {paused: !STATUS.paused}); STATUS.paused = r.paused;
-  $('#btnPause').textContent = r.paused ? '▶️ ทำงานต่อ' : '⏸️ หยุดชั่วคราว';
+  $('#btnPause').textContent = r.paused ? '▶️ ทำงานต่อ' : '⏸️ หยุดชั่วคราว'; stageHint();
   toast(r.paused ? '⏸️' : '▶️', r.paused ? 'หยุดการจดจำชั่วคราว' : 'กลับมาทำงานแล้ว');
 };
 function personOptions(sel) {
@@ -506,7 +511,7 @@ $('#btnManual').onclick = async () => {
 };
 
 /* ================================================================== status chips */
-function setChip(id, st, txt) { const c = $(id); c.querySelector('.dot').className = 'dot ' + st; c.lastChild.textContent = txt; }
+function setChip(id, st, txt) { const c = $(id); c.querySelector('.dot').className = 'dot ' + st; c.lastChild.textContent = txt; c.title = txt; }
 async function refreshStatus() {
   STATUS = await api.get('/api/status'); CFG = STATUS.config;
   document.documentElement.dataset.theme = CFG.theme || 'light';
@@ -822,7 +827,10 @@ function applyMode() {
   const m = CFG.scan_mode || 'room';
   $$('#modeBar button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   $$('[data-side]').forEach(el => el.classList.toggle('hidden', el.dataset.side !== m));
-  $('#hudMode').textContent = MODE_TH[m] || '';
+  $('#hudMode').textContent = MODE_TH[m] || ''; $('#fsMode').textContent = MODE_TH[m] || '';
+  if (applyMode.last && applyMode.last !== m) { clearTimeout(welcomeTimer); $('#welcome').classList.remove('show'); speechSynthesis?.cancel(); }
+  applyMode.last = m;
+  stageHint(); fsKpi();
   if (m === 'activity') loadSessionPanel();
   if (m === 'smile') loadSmiles();
 }
@@ -848,6 +856,7 @@ async function loadSessionPanel() {
 function renderSession() {
   const run = !!SESSION;
   $('#actForm').classList.toggle('hidden', run); $('#actRun').classList.toggle('hidden', !run);
+  stageHint(); fsKpi();
   if (!run) return;
   const att = SESSION.attendance || [], absent = SESSION.absent || [], exp = SESSION.expected || 0;
   $('#actName').textContent = `📋 ${SESSION.kind || ''}${SESSION.title ? ' · ' + SESSION.title : ''}`;
@@ -869,7 +878,8 @@ function renderSession() {
   });
 }
 $('#actStart').onclick = async () => {
-  const classes = $('#actClasses').value.split(/[,\s]+/).filter(Boolean);
+  // "ม. 1/2" / "ม 1/2" / "ม1/2" -> "ม.1/2" before splitting on commas and spaces
+  const classes = $('#actClasses').value.replace(/ม\.?\s*(?=\d)/g, 'ม.').split(/[,\s]+/).filter(c => /\d/.test(c));
   try {
     const r = await api.post('/api/session/start', {kind: segGet('#actKind'), title: $('#actTitle').value.trim(), classes});
     SESSION = r.session; actTab = 'present'; segSet('#actTab', 'present'); renderSession(); chime('ok');
@@ -886,7 +896,8 @@ $('#actCsv').onclick = () => { if (SESSION) location.href = `/api/sessions/${SES
 let attTimer;
 function onAttend(ev) {
   if (!SESSION || ev.session_id !== SESSION.id) return;
-  chime('ok');
+  const now = Date.now(); if (now - (onAttend.t || 0) > 350) { onAttend.t = now; chime('ok'); }   // a crowd: one chime, not 30
+  tick2(ev, ev.klass ? '🎒 ' + ev.klass : '✅');
   if (CFG.activity_voice) speak(spokenName(ev), true);
   SESSION.attendance = [...(SESSION.attendance || []), ev];
   SESSION.absent = (SESSION.absent || []).filter(a => a.pid !== ev.pid);
@@ -898,7 +909,7 @@ let SMILES = [];
 async function loadSmiles() {
   const r = await api.get('/api/smiles').catch(() => null);
   if (!r) return;
-  SMILES = r.smiles; renderSmiles(r);
+  SMILES = r.smiles; renderSmiles(r); fsKpi();
 }
 function renderSmiles(r) {
   $('#smCount').textContent = r ? r.count : SMILES.length;
@@ -921,6 +932,7 @@ function onSmile(ev) {
   requestAnimationFrame(() => el.classList.add('show'));
   welcomeTimer = setTimeout(() => el.classList.remove('show'), 5000);
   chime('first'); if (ev.first_today) confetti(70);
+  emojiRain(); tick2(ev, `😄 ${ev.happy ?? ''}%`);
   // smile first, then the name
   speak(`ยิ้มสวยมากค่ะ ${spokenName(ev)}`, true);
   if (ev.first_today) { SMILES.unshift({...ev}); renderSmiles({count: ev.smiles_today, happy_avg: null}); loadSmiles(); }
@@ -969,6 +981,107 @@ $('#btnImportStudents').onclick = async () => {
   } catch (e) { toast('❌', 'นำเข้าไม่ได้', esc(e.message), 'err'); }
 };
 
+
+/* ================================================================== v1.6 big camera, full screen, extras */
+const stageEl = $('#stage');
+function toggleFull(on) {
+  const isOn = stageEl.classList.contains('fs');
+  on = on ?? !isOn;
+  if (on) {
+    stageEl.classList.add('fs');
+    const req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
+    if (req) Promise.resolve(req.call(stageEl)).catch(() => {});    // no API: the page-wide view (.fs) still works
+  } else {
+    stageEl.classList.remove('fs');
+    if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {});
+  }
+  $('#btnFull').textContent = on ? '✕ ออกจากเต็มจอ' : '⛶ เต็มจอ';
+  fsKpi(); wakeLock();
+}
+$('#btnFull').onclick = () => toggleFull();
+['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, () => {
+  if (!(document.fullscreenElement || document.webkitFullscreenElement) && stageEl.classList.contains('fs')) toggleFull(false);
+}));
+stageEl.addEventListener('dblclick', () => toggleFull());
+function fsKpi() {
+  const m = CFG.scan_mode || 'room', box = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
+  let h = '';
+  if (m === 'activity') h = SESSION ? box((SESSION.attendance || []).length, 'มาแล้ว') + (SESSION.expected ? box((SESSION.absent || []).length, 'ยังไม่พบ') : '') : box('–', 'ยังไม่เริ่มเช็คชื่อ');
+  else if (m === 'smile') h = box($('#smCount').textContent, 'คนยิ้มวันนี้') + box($('#smAvg').textContent, 'ความสุขเฉลี่ย');
+  else h = box($('#kEntries').textContent, 'ครั้งที่เข้าวันนี้') + box($('#kUnique').textContent, 'คน (ไม่ซ้ำ)');
+  $('#fsKpi').innerHTML = h;
+}
+function stageHint() {
+  const el = $('#stageHint'), m = CFG.scan_mode;
+  let t = '';
+  if (STATUS.paused) t = '⏸️ หยุดการจดจำชั่วคราว · กด ▶️ ทำงานต่อ (หรือ Space)';
+  else if (m === 'activity' && !SESSION) t = '📋 ยังไม่ได้เริ่มเช็คชื่อ · เลือกกิจกรรมทางขวา แล้วกด ▶️ เริ่มเช็คชื่อ';
+  el.textContent = t; el.classList.toggle('hidden', !t);
+}
+// name ticker at the bottom of the full-screen view
+function tick2(ev, extra) {
+  const el = $('#ticker'), d = document.createElement('div');
+  d.className = 'tk';
+  d.innerHTML = `${ev.thumb ? `<img src="${faceUrl(ev.thumb)}">` : ''}<b>${esc(bareName(ev.name))}</b> <small>${esc(extra || '')}</small>`;
+  el.prepend(d);
+  while (el.children.length > 10) el.lastChild.remove();
+}
+// sparkles when a face is confirmed, emoji rain when someone smiles
+const sparks = [];
+function burst(x, y, st) {
+  const cols = ['#22C55E', '#FDE047', '#fff', '#F7893F'];
+  for (let i = 0; i < 18; i++) { const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 4;
+    sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 2, life: 1, c: cols[i % 4], s: 2 + Math.random() * 3}); }
+}
+function emojiRain() {
+  const W = canvas.width, H = canvas.height, em = ['😄', '😊', '💛', '✨', '🌈', '😁'];
+  for (let i = 0; i < 26; i++) sparks.push({x: Math.random() * W, y: H + Math.random() * 120, vx: (Math.random() - .5) * 1.5,
+    vy: -(4 + Math.random() * 5), life: 1.6, e: em[i % em.length], s: 26 + Math.random() * 22});
+}
+function drawSparks() {
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.x += p.vx; p.y += p.vy; p.vy += p.e ? 0.02 : 0.15; p.life -= p.e ? 0.012 : 0.03;
+    if (p.life <= 0) { sparks.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.min(1, p.life);
+    if (p.e) { ctx.font = `${p.s}px serif`; ctx.textBaseline = 'middle'; ctx.fillText(p.e, p.x, p.y); }
+    else { ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.s, 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+}
+// voice on/off for this screen only
+function muteBtn() { $('#btnMute').textContent = MUTED ? '🔇' : '🔊'; }
+$('#btnMute').onclick = () => {
+  MUTED = !MUTED; localStorage.setItem('fp_mute', MUTED ? '1' : '0'); muteBtn();
+  if (MUTED) speechSynthesis?.cancel();
+  toast(MUTED ? '🔇' : '🔊', MUTED ? 'ปิดเสียงอ่านชื่อบนจอนี้' : 'เปิดเสียงอ่านชื่อแล้ว');
+};
+muteBtn();
+// save what is on screen (camera + boxes + names) as a picture
+$('#btnSnap').onclick = () => {
+  const d = new Date(), name = `facepwk_${ymd(d).replace(/-/g, '')}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+  canvas.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('📸', 'บันทึกภาพแล้ว', esc(name), 'ok'); }, 'image/png');
+  stageEl.animate([{filter: 'brightness(2.2)'}, {filter: 'none'}], {duration: 260});
+};
+// keep the screen awake while the scanner is showing (no sleeping kiosk)
+let WL = null;
+async function wakeLock() {
+  try {
+    if (PAGE === 'live' && document.visibilityState === 'visible' && navigator.wakeLock && !WL) {
+      WL = await navigator.wakeLock.request('screen'); WL.addEventListener('release', () => { WL = null; });
+    }
+  } catch (e) { WL = null; }
+}
+document.addEventListener('visibilitychange', wakeLock);
+function showKeys() {
+  const rows = [['F / ดับเบิลคลิกภาพ', 'เต็มหน้าจอ / ออก'], ['1 · 2 · 3', 'เช็คชื่อ · เข้าห้อง · ยิ้มหรือยัง'], ['Space', 'หยุดชั่วคราว / ทำงานต่อ'],
+    ['V', 'ปิด/เปิดเสียงอ่านชื่อ'], ['P', 'บันทึกภาพหน้าจอกล้อง'], ['F2', 'โหมด Kiosk'], ['?', 'ปุ่มลัดทั้งหมด']];
+  modal('⌨️ ปุ่มลัด', `<table class="keys">${rows.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td>${v}</td></tr>`).join('')}</table>`, [{label: 'ปิด', cls: 'ghost'}]);
+}
+$('#lnkKeys').onclick = e => { e.preventDefault(); showKeys(); };
+document.body.classList.add('on-live');
+
 /* ================================================================== theme + kiosk */
 $('#btnTheme').onclick = async () => { CFG.theme = CFG.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = CFG.theme;
   $('#btnTheme').textContent = CFG.theme === 'dark' ? '☀️' : '🌙'; await api.post('/api/config', {theme: CFG.theme}); };
@@ -978,7 +1091,19 @@ $('#btnKiosk').onclick = () => {
   else document.exitFullscreen?.().catch(() => {});
 };
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.body.classList.remove('kiosk'); });
-document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').click(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'F2') { $('#btnKiosk').click(); return; }
+  if (e.target.closest('input,textarea,select,[contenteditable]') || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.modal-bg')) return;
+  if (PAGE !== 'live') return;
+  const k = e.key.toLowerCase();
+  if (k === 'f') toggleFull();
+  else if (k === 'escape' && $('#stage').classList.contains('fs') && !document.fullscreenElement) toggleFull(false);
+  else if (['1', '2', '3'].includes(k)) $(`#modeBar button[data-m="${['activity', 'room', 'smile'][+k - 1]}"]`).click();
+  else if (k === ' ') { e.preventDefault(); $('#btnPause').click(); }
+  else if (k === 'v') $('#btnMute').click();
+  else if (k === 'p') $('#btnSnap').click();
+  else if (k === '?') showKeys();
+});
 
 /* ================================================================== boot */
 (async function boot() {
@@ -986,7 +1111,7 @@ document.addEventListener('keydown', e => { if (e.key === 'F2') $('#btnKiosk').c
   try { await refreshStatus(); } catch (e) { toast('❌', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', esc(e.message), 'err'); }
   connectWS();
   loadToday().catch(() => {});
-  setInterval(() => { if (new Date().getHours() === 0 && new Date().getMinutes() === 0) loadToday(); }, 60000);
+  setInterval(() => { if (new Date().getHours() === 0 && new Date().getMinutes() === 0) { loadToday(); loadSmiles(); } }, 60000);
   const [g, e] = greeting();
   setTimeout(() => toast(e, `${g}ค่ะ 😊`, 'ระบบ Face PWK intelligent พร้อมทำงาน', 'ok'), 600);
 })();
