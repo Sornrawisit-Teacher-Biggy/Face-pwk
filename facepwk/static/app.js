@@ -745,6 +745,11 @@ function fillSettings() {
   modeVis();
   $('#lnkSheet').href = CFG.sheet_url || '#';
   $('#photoDir').textContent = CFG.photo_dir || '-';
+  const sec = STATUS.second || {};
+  $('#secondHint').textContent = CFG.rec_model !== 'accurate' ? 'ใช้ได้เมื่อเลือกโมเดลแม่นยำสูง'
+    : CFG.second_model === false ? 'ปิดอยู่ · ใช้ ArcFace ตัวเดียว'
+    : sec.on ? `✅ ทำงานร่วมกันอยู่ · วิเคราะห์รูปด้วยโมเดลที่สองแล้ว ${STATUS.gallery.second || 0}/${STATUS.gallery.embeddings} ลายเซ็น`
+    : '⏳ กำลังดาวน์โหลดหรือเตรียมโมเดลที่สอง (304 MB ครั้งเดียว) · ระหว่างนี้ใช้ ArcFace ตัวเดียว';
   $('#emoHint').textContent = STATUS.emotion_ready ? '✅ โมเดลอารมณ์พร้อมใช้งาน · เป็นการประเมินจากสีหน้าเท่านั้น' : '⏳ ยังไม่มีโมเดลอารมณ์ (ระบบกำลังดาวน์โหลด ต้องใช้อินเทอร์เน็ตครั้งแรก)';
   const s = STATUS.sheet || {};
   $('#sheetStatus').innerHTML = `📬 ส่งแล้ว ${s.sent || 0} · รอส่ง ${s.pending || 0} · ล้มเหลว ${s.failed || 0}${s.last_error ? `<br>⚠️ ${esc(s.last_error)}` : ''}`;
@@ -1460,8 +1465,8 @@ async function loadAbout() {
       <div class="card"><div class="about-hero"><img src="/static/logo.png" alt=""><div><div class="small muted">Face PWK intelligent</div>
         <div class="v">v${esc(a.version)}</div><div class="small">ออกเมื่อ ${thDate(new Date(a.release_date + 'T00:00:00'))}</div></div></div>
         <p class="small muted">ระบบจดจำใบหน้าอัจฉริยะ โรงเรียนประสาทวิทยาคาร · พัฒนาโดย BiGgy TeaCher · ประมวลผลในเครื่องนี้ 100% 🔒</p>
-        <h4>🧠 โมเดล AI</h4>${kv({'จดจำใบหน้า': a.models.rec_model === 'accurate' ? 'ArcFace R50 (แม่นยำสูง)' : 'MobileFaceNet (เร็ว)',
-          'ตัวประมวลผล': a.models.providers.join(', '), 'วิเคราะห์อารมณ์': a.models.emotion ? '✅ พร้อม' : '—',
+        <h4>🧠 โมเดล AI</h4>${kv({'จดจำใบหน้า': a.models.rec_model === 'accurate' ? (a.models.second ? 'ArcFace R50 + LVFace-S (ทำงานร่วมกัน)' : 'ArcFace R50 (แม่นยำสูง)') : 'MobileFaceNet (เร็ว)',
+          'ตรวจจับใบหน้า': 'SCRFD-500M + SCRFD-10G', 'ตัวประมวลผล': a.models.providers.join(', '), 'วิเคราะห์อารมณ์': a.models.emotion ? '✅ พร้อม' : '—',
           'ใบหน้าในระบบ': `${a.gallery.persons} คน · ${a.gallery.embeddings} ลายเซ็น`})}
         <h4>💻 เครื่องนี้</h4>${kv({'ระบบปฏิบัติการ': `${a.system.os} (${a.system.machine})`, 'Python': a.system.python,
           'ONNX Runtime': a.system.onnxruntime, 'OpenCV': a.system.opencv, 'CPU': `${a.system.cpu} คอร์`, 'เปิดมาแล้ว': upt,

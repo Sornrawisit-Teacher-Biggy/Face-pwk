@@ -61,6 +61,22 @@ def main() -> int:
     t = time.time()
     rec.embed_aligned(crops, flip=False)
     fps_rec = 8 / max(time.time() - t, 1e-6)
+    from .models import SECOND_FILE
+    p2, fps2 = os.path.join(MODEL_DIR, SECOND_FILE), 0.0
+    if os.path.exists(p2):
+        try:
+            rec2 = E.ArcFace(p2)
+            rec2.embed_aligned(crops, flip=False)
+            t = time.time()
+            rec2.embed_aligned(crops, flip=False)
+            fps2 = 8 / max(time.time() - t, 1e-6)
+            _ok(f"โมเดลตัวที่สอง LVFace พร้อม · ArcFace ~{fps_rec:.0f} หน้า/วินาที · LVFace ~{fps2:.0f} หน้า/วินาที"
+                f" → ใช้ {'LVFace' if fps2 > fps_rec else 'ArcFace'} ดูก่อน อีกตัวช่วยตัดสินเมื่อไม่แน่ใจ")
+            fps_rec = max(fps_rec, fps2)
+        except Exception as e:  # noqa: BLE001
+            _bad(f"โหลดโมเดลตัวที่สองไม่ได้ ({e}) - ระบบใช้โมเดลหลักตัวเดียวแทน")
+    else:
+        print("  ℹ️ ยังไม่มีโมเดลตัวที่สอง (LVFace) - โปรแกรมจะดาวน์โหลดให้เองเมื่อต่ออินเทอร์เน็ต")
     frame = np.random.randint(0, 255, (720, 1280, 3), np.uint8)
     det.detect(frame, 640)
     t = time.time()

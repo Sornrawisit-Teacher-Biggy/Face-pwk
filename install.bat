@@ -48,7 +48,7 @@ if errorlevel 1 goto :piperr
 
 rem ---------- 4) models ----------
 echo.
-echo [3/3] ดาวน์โหลดโมเดล AI ประมาณ 400 MB ครั้งเดียว ...
+echo [3/3] ดาวน์โหลดโมเดล AI ประมาณ 720 MB ครั้งเดียว ...
 "%VPY%" -m facepwk.models
 if errorlevel 1 goto :modelerr
 

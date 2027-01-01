@@ -29,7 +29,7 @@ from .drive_sync import (IMAGE_EXT, PhotoCache, ensure_photo_dir, has_photos, im
                          make_drive_source, migrate_cache, parse_person, safe_name, scan_local)
 from .engine import SCRFD, ArcFace, FaceEngine
 from .gallery import Gallery
-from .models import download_emotion, missing, model_paths
+from .models import download_emotion, download_second, missing, model_paths
 from .recognizer import CameraLoop, EventBus, Pipeline
 from .roster import Roster, download_sheet, name_key, norm_class, parse_file
 from .sheets import SheetLogger
@@ -49,9 +49,9 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 class EnrollEngine(FaceEngine):
     """Accurate detector for photos + the currently selected recogniser."""
 
-    def __init__(self, det_path, rec: ArcFace):
+    def __init__(self, det_path, rec: ArcFace, second: ArcFace | None = None):
         self.detector = SCRFD(det_path)
-        self.recognizer = rec
+        self.recognizer, self.second = rec, second
         self.det_size = 640
         self.providers = self.detector.session.get_providers()
 
@@ -79,20 +79,35 @@ class AppState:
             self.gallery.refresh_roster()
         self.pipeline = Pipeline(self.cfg, self.gallery, self.db, self.paths, DATA_DIR, self.bus,
                                  on_entry=self.sheet.log_entry)
-        self.enroll_engine = EnrollEngine(self.paths["enroll_det"], self.pipeline.recognizer)
+        self.enroll_engine = EnrollEngine(self.paths["enroll_det"], self.pipeline.recognizer, self.pipeline.second)
         self.camera = CameraLoop(self.pipeline, self.cfg)
         if self.cfg["camera_mode"] == "server":
             self.camera.start()
         ensure_photo_dir(self.cfg.photo_dir)
+        self._second_lock = threading.Lock()
         self._scan_sig = None
         self._rescan = False
         threading.Thread(target=self._auto_scan_loop, daemon=True).start()
         if self.pipeline.emotion_net is None:
             threading.Thread(target=self._fetch_emotion_model, daemon=True).start()
+        if self.pipeline.second is None:
+            threading.Thread(target=self._load_second_model, daemon=True).start()
 
     def _fetch_emotion_model(self):
         if download_emotion(MODEL_DIR):
             self.pipeline.load_emotion(self.paths["emotion"])
+
+    def _load_second_model(self):
+        """Download (first time) and switch on the second recognition model, then let the scan
+        analyse the photos with it in the background. Recognition keeps running meanwhile."""
+        with self._second_lock:              # switched on and off quickly: one change at a time
+            if self.cfg["rec_model"] != "accurate" or not self.cfg.get("second_model", True):
+                self.pipeline.load_second(None)
+            elif download_second(MODEL_DIR):
+                self.pipeline.load_second(self.paths.get("rec2"))
+            self.enroll_engine.second = self.pipeline.second
+        if self.pipeline.second is not None:
+            self.start_sync(download=False)
 
     # ------------------------------------------------------------------ sync job
     def _progress(self, **kw):
@@ -140,6 +155,8 @@ class AppState:
                     self.sheet.push_roster(self.gallery.persons)
                 except Exception as ex:  # noqa: BLE001
                     res["roster_error"] = str(ex)
+            if en.get("unread"):
+                self._scan_sig = None            # some files were busy: look again next round
             extra = ""
             n_imp = sum(res[k]["imported"] for k in ("import", "import_students") if k in res)
             if "import" in res or "import_students" in res:
@@ -171,6 +188,10 @@ class AppState:
         self.start_sync(download=False)
         while True:
             time.sleep(30)
+            try:
+                self.gallery.flush()
+            except OSError as e:
+                print("[gallery] save failed:", e)
             m = float(self.cfg.get("auto_scan_minutes") or 0)
             last = self.sync_state.get("finished") or 0
             if m <= 0 or time.time() - last < m * 60 or self.sync_state["running"]:
@@ -187,10 +208,11 @@ class AppState:
     def switch_model(self, rec_model: str):
         self.paths = model_paths(MODEL_DIR, rec_model)
         self.pipeline.set_recognizer(self.paths["rec"])
-        self.enroll_engine.recognizer = self.pipeline.recognizer
+        self.enroll_engine.recognizer, self.enroll_engine.second = self.pipeline.recognizer, None
         self.gallery.model_tag = self.paths["tag"]
         self.gallery.load()
         self.start_sync(download=False)
+        threading.Thread(target=self._load_second_model, daemon=True).start()
 
     def persons_list(self) -> list[dict]:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -244,6 +266,8 @@ def create_app() -> FastAPI:
                 "sheet": S.sheet.status(), "paused": S.pipeline.paused,
                 "perf": {"fps": round(S.pipeline.fps, 1), "det_ms": round(S.pipeline.det_ms, 1),
                          "rec_ms": round(S.pipeline.rec_ms, 1), "emo_ms": round(S.pipeline.emo_ms, 1)},
+                "second": {"on": S.pipeline.second is not None, "first": S.pipeline.second_first,
+                           "asked": S.pipeline.second_runs, "served": S.pipeline.served},
                 "emotion_ready": S.pipeline.emotion_net is not None}
 
     @app.post("/api/config")
@@ -274,6 +298,8 @@ def create_app() -> FastAPI:
                 S.camera.start()
         if old.get("rec_model") != S.cfg["rec_model"]:
             S.switch_model(S.cfg["rec_model"])
+        elif old.get("second_model") != S.cfg.get("second_model"):
+            threading.Thread(target=S._load_second_model, daemon=True).start()
         elif old.get("local_folder") != S.cfg.get("local_folder"):
             ensure_photo_dir(S.cfg.photo_dir)
             S.start_sync(download=False)
@@ -500,7 +526,7 @@ def create_app() -> FastAPI:
             img = read_image(data)
         if img is None:
             return {"ok": False, "message": "ไฟล์นี้ไม่ใช่รูปภาพ"}
-        face, _ = await asyncio.to_thread(S.enroll_engine.largest_face_embedding, img)
+        face, _ = await asyncio.to_thread(S.enroll_engine.find_main_face, img)
         if face is None:
             return {"ok": False, "message": "😶 ไม่พบใบหน้าในรูปนี้ ลองใช้รูปหน้าตรงที่ชัดขึ้น"}
         folder = os.path.join(S.cfg.photo_dir, safe_name(dept)) if dept.strip() else S.cfg.photo_dir
@@ -713,11 +739,11 @@ def create_app() -> FastAPI:
         S.enroll_engine.embed(img, faces)
         out = []
         for f in faces:
-            m = S.gallery.match(f.embedding, topk=3)
+            m = S.gallery.match(f.embedding, topk=3, emb2=f.embedding2)
             out.append({"bbox": [float(v) for v in f.bbox],
                         "matches": [{"pid": pid, "name": S.gallery.persons.get(pid, {}).get("name"),
                                      "thumb": S.gallery.persons.get(pid, {}).get("thumb"),
-                                     "score": round(s, 3)} for pid, s in m]})
+                                     "score": round(min(s, 1.0), 3)} for pid, s in m]})
         return {"w": img.shape[1], "h": img.shape[0], "faces": out,
                 "threshold": S.cfg["match_threshold"]}
 

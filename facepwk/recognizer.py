@@ -13,7 +13,7 @@ import numpy as np
 
 from .engine import (SCRFD, ArcFace, EmotionNet, Face, align_face, describe_emotion, emotion_crop, face_quality,
                      imwrite, kps_plausible, refine_face)
-from .gallery import face_thumb
+from .gallery import face_thumb, second_score
 
 
 def iou(a, b) -> float:
@@ -54,8 +54,10 @@ class Track:
         self.emo_va = (0.0, 0.0)
         self.emotion = None           # dict from describe_emotion
         self.last_emo = 0.0
-        self.fused = None             # quality-weighted sum of this face's embeddings (multi-frame)
-        self.fused_n = 0
+        # quality-weighted sum of this face's embeddings over several frames, one per model
+        self.fused: list = [None, None]
+        self.verified = False         # the accurate detector agreed that this is a face
+        self.misses = 0               # times in a row it did not
         self.near: set = set()        # ids of the faces right next to this one
         self.suspect = False          # another face was near: the box may now be on someone else
         self.last_emb = None          # latest face embedding (used to de-duplicate strangers)
@@ -68,7 +70,7 @@ class Track:
     def reset_identity(self):
         self.votes.clear()
         self.scores = {}
-        self.fused, self.fused_n = None, 0
+        self.fused = [None, None]
         self.pid = self.candidate = None
         self.status = "verifying"
         self.score = 0.0
@@ -84,16 +86,22 @@ class Track:
         dt = min(now - self.last_seen, 0.5)
         return self.raw + np.array([self.vel[0], self.vel[1], self.vel[0], self.vel[1]], np.float32) * dt
 
-    def fuse(self, emb, weight: float) -> np.ndarray:
+    def fuse(self, slot: int, emb, weight: float):
         """Add one frame's embedding. Noise differs from frame to frame while the identity stays,
         so the average of a few small / soft views is much more reliable than any one of them."""
-        if self.fused is not None and float(emb @ self.fused) / (np.linalg.norm(self.fused) + 1e-9) < 0.15:
-            self.votes.clear()               # nothing in common: this is another face, start again
-            self.scores = {}
-            self.fused, self.fused_n = None, 0
-        self.fused = emb * weight if self.fused is None else 0.85 * self.fused + emb * weight
-        self.fused_n += 1
-        return self.fused / (np.linalg.norm(self.fused) + 1e-9)
+        old = self.fused[slot]
+        if old is not None:
+            cos = float(emb @ old) / (float(np.linalg.norm(old)) + 1e-9)
+            if (second_score(cos) if slot else cos) < 0.15:
+                self.votes.clear()           # nothing in common: this is another face, start again
+                self.scores = {}
+                self.fused = [None, None]
+                old = None
+        self.fused[slot] = emb * weight if old is None else 0.85 * old + emb * weight
+
+    def fused_unit(self, slot: int):
+        v = self.fused[slot]
+        return None if v is None else v / (np.linalg.norm(v) + 1e-9)
 
     def update(self, face, now):
         dt = now - self.last_seen
@@ -149,11 +157,15 @@ class Pipeline:
         self.recent_unknowns: deque = deque(maxlen=50)   # (ts, embedding) of strangers already logged
         self.rejected = 0                 # faces skipped because their landmarks looked wrong
         self.recognizer = ArcFace(models["rec"])
+        self.second = None                # second recognition model, see _rec_worker
+        self.second_first = False         # on this computer the second model is the faster one
+        self.second_runs = 0              # faces both models looked at
         self.emotion_net = None
         self.load_emotion(models.get("emotion"))
         self.emo_ms = 0.0
         self.tracks: dict[int, Track] = {}
         self.lock = threading.RLock()
+        self.load_second(models.get("rec2"))
         # recognition requests: one (latest) request per face, served by priority, so with a crowd
         # in view every face gets its turn instead of the first few faces hogging the recogniser
         self._req: dict[int, tuple] = {}
@@ -184,10 +196,40 @@ class Pipeline:
             except Exception as e:  # noqa: BLE001
                 print("[emotion] cannot load model:", e)
 
-    def set_recognizer(self, path):
+    def load_second(self, path):
+        """Load the second recognition model and time both, so the quicker one looks first."""
+        second, first = None, False
+        if path and os.path.exists(path) and self.cfg.get("second_model", True):
+            try:
+                second = ArcFace(path)
+                x = [np.zeros((112, 112, 3), np.uint8)] * 2
+
+                def cost(m):
+                    m.embed_aligned(x, flip=False)           # warm up
+                    ts = []
+                    for _ in range(3):
+                        t = time.perf_counter()
+                        m.embed_aligned(x, flip=False)
+                        ts.append(time.perf_counter() - t)
+                    return min(ts)
+                # it is also the better one on small faces, so it leads unless clearly slower
+                first = cost(second) < 1.3 * cost(self.recognizer)
+            except Exception as e:  # noqa: BLE001
+                print("[second] cannot load model:", e)
+                second = None
         with self.lock:
-            self.recognizer = ArcFace(path)
+            self.second, self.second_first = second, first
+            for t in self.tracks.values():
+                t.fused = [None, None]
+                t.last_emb = None
+
+    def set_recognizer(self, path, second=None):
+        rec = ArcFace(path)
+        with self.lock:
+            self.recognizer, self.second = rec, None
+            self.recent_unknowns.clear()
             self.tracks.clear()
+        self.load_second(second)
 
     # ------------------------------------------------------------------ main step
     def process(self, frame: np.ndarray) -> dict:
@@ -197,7 +239,11 @@ class Pipeline:
         if self.paused:
             return {"w": w, "h": h, "faces": [], "fps": 0, "paused": True}
         t0 = time.time()
-        faces = self.detector.detect(frame, self._det_size(), float(self.cfg["det_thresh"]))
+        sure = float(self.cfg["det_thresh"])
+        # a crowd: also follow faces the quick detector is unsure about. They stay hidden until the
+        # accurate detector has confirmed them (see _prepare), so posters and bags do not show up.
+        faces = self.detector.detect(frame, self._det_size(),
+                                     min(sure, 0.4) if self.mode == "activity" and self.refiner is not None else sure)
         self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t0) * 1000
         with self.lock:
             gone = [tid for tid, t in self.tracks.items() if now - t.last_seen > 1.2]
@@ -237,6 +283,9 @@ class Pipeline:
                 if i not in used_f:
                     t = Track(f, now)
                     self.tracks[t.id] = t
+            for t in self.tracks.values():
+                if not t.verified and t.last_seen == now and t.det >= sure:
+                    t.verified = True
 
             self._flag_crossings(now)
             out = []
@@ -254,7 +303,8 @@ class Pipeline:
                             self._handle_presence(t, frame, now, w, h)
                     elif t.status == "unknown" and not t.unknown_logged and mode == "room":
                         self._handle_unknown(t, frame)     # stranger alerts only make sense at a door
-                out.append(self._track_json(t, now))
+                if t.verified:
+                    out.append(self._track_json(t, now))
         self._tick_fps()
         return {"w": w, "h": h, "faces": out, "fps": round(self.fps, 1), "mode": self.mode,
                 "det_ms": round(self.det_ms, 1), "rec_ms": round(self.rec_ms, 1),
@@ -266,7 +316,7 @@ class Pipeline:
         slow = turning too fast, ok = everyone in view is done, turn on."""
         if self.mode != "activity":
             return None
-        vis = [t for t in self.tracks.values() if now - t.last_seen < 0.3]
+        vis = [t for t in self.tracks.values() if t.verified and now - t.last_seen < 0.3]
         small = sum(1 for t in vis if t.width_px() < self._min_face())
         todo = sum(1 for t in vis if t.status in ("detecting", "verifying") and t.recs < 8
                    and t.width_px() >= self._min_face())
@@ -388,8 +438,10 @@ class Pipeline:
         interval = 1.0 if t.status == "confirmed" else (1.5 if t.status == "unknown" else 0.1)
         if t.suspect:
             interval = 0.3
+        if not t.verified and t.misses:
+            interval = min(0.5 * 2 ** t.misses, 8.0)      # probably not a face: look less and less often
         rec_due = now - t.last_rec >= interval
-        emo_due = self._emotion_on() and now - t.last_emo >= 0.35
+        emo_due = self._emotion_on() and t.verified and now - t.last_emo >= 0.35
         if not (rec_due or emo_due):
             return
         f = Face(bbox=t.bbox.copy(), score=t.det, kps=t.kps)
@@ -424,6 +476,8 @@ class Pipeline:
             rank = 0                              # its name may be stale: never starve this check
         if crop is None:
             rank = 3                              # mood-only request
+        elif not t.verified:
+            rank = 1                              # perhaps not a face at all: certain faces first
         if t.suspect:
             step = 1
         elif 1 <= t.recs <= 5 and t.score >= 0.28:
@@ -469,14 +523,7 @@ class Pipeline:
                     if aligned is not None:
                         rec.append((b[0], aligned, b[2], b[3]))
                 if rec:
-                    t0 = time.time()
-                    embs = self.recognizer.embed_aligned([b[1] for b in rec], flip=False)
-                    self.served += len(rec)
-                    self.rec_ms = 0.8 * self.rec_ms + 0.2 * (time.time() - t0) * 1000 / len(rec)
-                    for (t, _, q, _), emb in zip(rec, embs):
-                        matches = self.gallery.match(emb)
-                        with self.lock:
-                            self._vote(t, emb, matches, q)
+                    self._recognise(rec)
                 emo = [b for b in batch if b[3] is not None]
                 if emo and self.emotion_net is not None:
                     t0 = time.time()
@@ -490,6 +537,50 @@ class Pipeline:
                 for b in batch:
                     b[0].pending = False
 
+    def _recognise(self, rec: list):
+        """Two models take turns. The quicker one looks at every face; when it is clearly sure the
+        face is done. The other one is only asked about the rest (far away, blurred, look-alikes),
+        and the two scores are averaged: their mistakes differ, so wrong names drop out."""
+        t0 = time.time()
+        with self.lock:
+            model, second = self.recognizer, self.second
+        # the second model can only go first once (nearly) everyone was analysed with it
+        lead = 1 if second is not None and self.second_first and self.gallery.second_ready else 0
+        models = (model, second)
+        crops = [b[1] for b in rec]
+        embs = [[None, None] for _ in rec]
+        for e, v in zip(embs, models[lead].embed_aligned(crops, flip=False)):
+            e[lead] = v
+        if second is not None:
+            ask = [i for i, b in enumerate(rec) if not self._clear(b[0], embs[i], b[2], lead)]
+            if ask:
+                other = 1 - lead
+                for i, v in zip(ask, models[other].embed_aligned([crops[i] for i in ask], flip=False)):
+                    embs[i][other] = v
+                self.second_runs += len(ask)
+        self.served += len(rec)
+        self.rec_ms = 0.8 * self.rec_ms + 0.2 * (time.time() - t0) * 1000 / len(rec)
+        for (t, _, q, _), e in zip(rec, embs):
+            with self.lock:
+                if self.recognizer is model:         # not while the admin is switching models
+                    self._vote(t, e, q, lead)
+
+    def _clear(self, t: Track, e, q, lead: int) -> bool:
+        """Is the first model's answer good enough by itself?"""
+        m = self.gallery.match(e[0], emb2=e[1])
+        if not m:
+            return True                              # nobody enrolled: nothing to ask
+        s1, s2, th = m[0][1], m[1][1] if len(m) > 1 else 0.0, float(self.cfg["match_threshold"])
+        if t.status == "confirmed" and t.pid == m[0][0] and s1 >= th + 0.05:
+            return True                              # routine re-check of a named face
+        if s1 >= th + 0.1 and s1 - s2 >= 0.15:
+            return True
+        if self.backlog > 0:
+            # others are waiting: a second frame helps more than a second opinion on the first one,
+            # and a face that resembles nobody is a stranger for both models
+            return t.recs < 1 or s1 < th - 0.1
+        return s1 < th - 0.15
+
     def _prepare(self, t: Track, frame, bbox, kps, q) -> np.ndarray | None:
         """Refine landmarks with the accurate detector, sanity-check them and align the face.
         Returns None when the face should not be used for recognition this time."""
@@ -501,7 +592,9 @@ class Pipeline:
             if rf is None:
                 # the accurate detector sees no face here: blurred, half out of view or not a face
                 self.rejected += 1
+                t.misses = min(t.misses + 1, 6)
                 return None
+            t.verified, t.misses = True, 0
             kps = rf.kps
             rq = face_quality(frame, rf)
             q["frontal"] = rq["frontal"]
@@ -535,30 +628,58 @@ class Pipeline:
             margin = max(margin, 0.08)
         return margin
 
-    def _vote(self, t: Track, emb, matches, q):
+    def _taken(self, t: Track, pid: str, score: float) -> bool:
+        """One person cannot stand in two places: when another face in view already has this name,
+        only the better match keeps it (look-alikes, brothers and sisters, twins)."""
+        now = time.time()
+        for o in self.tracks.values():
+            if o is t or o.pid != pid or o.status != "confirmed" or now - o.last_seen > 0.3:
+                continue
+            if abs(o.last_seen - t.last_seen) > 0.15 or iou(o.raw, t.raw) > 0.3:
+                continue                             # same face seen twice, not two people
+            if score > o.score + 0.05:
+                o.reset_identity()
+                return False
+            return True
+        return False
+
+    def _vote(self, t: Track, embs, q, lead: int = 0):
         cfg = self.cfg
         th, unk, margin = float(cfg["match_threshold"]), float(cfg["unknown_threshold"]), self._min_margin()
         need = int(cfg["confirm_votes"])
-        if not matches:
+        raw = self.gallery.match(embs[0], emb2=embs[1])
+        if not raw:
             # gallery is empty (first start, or still analysing photos): we cannot tell who this
             # is yet, so don't call staff "strangers" and fill the stranger log with them
             return
         t.recs += 1
-        raw_pid = matches[0][0]
-        same = t.last_emb is None or float(emb @ t.last_emb) >= 0.3
-        if not same and t.status in ("confirmed", "unknown") and raw_pid != t.pid:
+        emb = embs[lead]
+        if t.last_emb is not None and t.last_emb[0] == lead:
+            cos = float(emb @ t.last_emb[1])
+            same = (second_score(cos) if lead else cos) >= 0.3
+        else:
+            same = True
+        if not same and t.status in ("confirmed", "unknown") and raw[0][0] != t.pid:
             # in a crowd one person can walk in front of another and the box "jumps" to them:
             # the face under this box is no longer the one we named, so start over
             t.reset_identity()
         weight = float(np.clip(q.get("size", 60) / 112.0, 0.2, 1.0)) * (0.5 + 0.5 * float(q.get("frontal", 1)))
-        fused = t.fuse(emb, weight)
-        if t.fused_n > 1:
-            matches = self.gallery.match(fused)
+        for slot in (lead, 1 - lead):
+            if embs[slot] is not None:
+                t.fuse(slot, embs[slot], weight)
+        fused = [t.fused_unit(0), t.fused_unit(1)]
+        matches = self.gallery.match(fused[0], emb2=fused[1])
         s1 = matches[0][1] if matches else 0.0
         s2 = matches[1][1] if len(matches) > 1 else 0.0
         pid = matches[0][0] if matches else None
-        t.last_emb = emb
+        t.last_emb = (lead, emb)
         t.suspect = False
+        if pid and pid != t.pid and s1 >= th and self._taken(t, pid, s1):
+            t.votes.append("?")
+            t.candidate = None
+            if t.status != "confirmed":
+                t.status, t.score = "verifying", s1
+            return
         if pid and s1 >= th and (s1 - s2) >= margin:
             t.votes.append(pid)
             t.scores.setdefault(pid, []).append(s1)
@@ -581,12 +702,13 @@ class Pipeline:
                 t.status, t.pid = "confirmed", best
                 t.counted = False
             sc = t.scores.get(best, [s1])
-            t.score = float(np.mean(sc[-need:]))
+            t.score = min(1.0, float(np.mean(sc[-need:])))
             # learn only from unambiguous, well-established identities so a look-alike can never
             # slowly "teach" the gallery the wrong face
-            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and (s1 - s2) >= 0.15 and float(emb @ fused) > 0.7
+            if (cfg.get("adaptive_learning") and pid == best and s1 > 0.55 and (s1 - s2) >= 0.15
+                    and embs[0] is not None and float(embs[0] @ fused[0]) > 0.7
                     and top[0][1] >= need and q.get("frontal", 0) > 0.6 and q.get("size", 0) > 90):
-                self.gallery.learn(best, emb)
+                self.gallery.learn(best, embs[0], embs[1])
         elif t.status != "confirmed":
             n_unknown = sum(1 for v in t.votes if v == "unknown")
             if n_unknown >= max(3, need + 1) and not counts:
@@ -665,7 +787,8 @@ class Pipeline:
         day = time.strftime("%Y-%m-%d")
         d = os.path.join(self.snap_dir, day)
         os.makedirs(d, exist_ok=True)
-        fn = f"{prefix}_{int(time.time() * 1000)}.jpg"
+        self._snap_n = (getattr(self, "_snap_n", 0) + 1) % 10000      # several people in one millisecond
+        fn = f"{prefix}_{int(time.time() * 1000)}_{self._snap_n}.jpg"
         imwrite(os.path.join(d, fn), face_thumb(frame, bbox, 260), 86)
         return f"{day}/{fn}"
 
@@ -689,8 +812,10 @@ class Pipeline:
         now = time.time()
         if t.last_emb is not None:
             # the same stranger walking out of view and back in is one visitor, not many
-            for ts, e in self.recent_unknowns:
-                if now - ts < 600 and float(e @ t.last_emb) > 0.45:
+            lead, emb = t.last_emb
+            for ts, (ld, e) in self.recent_unknowns:
+                cos = float(e @ emb) if ld == lead else 0.0
+                if now - ts < 600 and (second_score(cos) if lead else cos) > 0.45:
                     return
             self.recent_unknowns.append((now, t.last_emb))
         snap = None
@@ -712,14 +837,22 @@ class Pipeline:
             if not faces:
                 continue
             f = max(faces, key=lambda x: x.width * x.height)
-            q = face_quality(frame, f)
-            if q["size"] < 70 or q["sharp"] < 20:
+            if self.refiner is not None:             # same accurate landmarks as photos and live view
+                f = refine_face(self.refiner, frame, f.bbox)
+            if f is None or not kps_plausible(f.kps, f.bbox):
                 continue
-            e = self.recognizer.embed_aligned([align_face(frame, f.kps)])[0]
+            q = face_quality(frame, f)
+            if q["size"] < 70 or q["sharp"] < 20 or q["frontal"] < 0.3:
+                continue
+            crop = [align_face(frame, f.kps)]
+            e = self.recognizer.embed_aligned(crop)[0]
+            if embs and float(e @ embs[0][0]) < 0.4:
+                continue                             # someone else stepped in front of the camera
             # prefer variety (pose/expression); after half the time accept anything decent
             limit = 0.95 if time.time() < t_end - timeout / 2 else 1.01
-            if embs and max(float(e @ x) for x in embs) > limit:
+            if embs and max(float(e @ x[0]) for x in embs) > limit:
                 continue
+            e = (e, self.second.embed_aligned(crop)[0] if self.second is not None else None)
             embs.append(e)
             if thumb is None or q["frontal"] > 0.8:
                 thumb = face_thumb(frame, f.bbox)
@@ -743,21 +876,26 @@ class CameraLoop:
         self._frame_seq = 0
         self._hd_failed = False   # this camera is too slow (or shows nothing) in Full HD
         self.lock = threading.Lock()
+        self._gen = 0             # bumped on every start/stop: threads of an older run end themselves
 
     def start(self):
         if self.running:
             return
         self.running = True
+        self._gen += 1
+        self._hd_failed = False
         self.error = None
-        threading.Thread(target=self._reader, daemon=True, name="cam-reader").start()
-        threading.Thread(target=self._worker, daemon=True, name="cam-worker").start()
+        for fn, name in ((self._reader, "cam-reader"), (self._worker, "cam-worker")):
+            threading.Thread(target=fn, args=(self._gen,), daemon=True, name=name).start()
 
     def stop(self):
+        """The reader thread closes the camera itself: releasing it from here while a read is in
+        progress can crash the whole program."""
         self.running = False
-        time.sleep(0.3)
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
+        self._gen += 1
+        t_end = time.time() + 3
+        while self.cap is not None and time.time() < t_end:
+            time.sleep(0.05)
 
     def _open(self):
         src = str(self.cfg.get("camera_source", "0")).strip()
@@ -780,10 +918,22 @@ class CameraLoop:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
 
-    def _reader(self):
+    def _reader(self, gen):
+        prev, t_end = getattr(self, "_reader_thread", None), time.time() + 10
+        while prev is not None and prev.is_alive() and time.time() < t_end:
+            time.sleep(0.05)                          # the old run still holds the camera
+        self._reader_thread = threading.current_thread()
+        try:
+            self._read_loop(gen)
+        finally:
+            cap, self.cap = self.cap, None
+            if cap is not None:
+                cap.release()
+
+    def _read_loop(self, gen):
         fails = 0
         n_ok, t_open = 0, time.time()
-        while self.running:
+        while self._gen == gen:
             if self.cap is None or not self.cap.isOpened():
                 self.cap = self._open()
                 n_ok, t_open = 0, time.time()
@@ -827,9 +977,9 @@ class CameraLoop:
                 self._frame = frame
                 self._frame_seq += 1
 
-    def _worker(self):
+    def _worker(self, gen):
         last = 0
-        while self.running:
+        while self._gen == gen:
             with self.lock:
                 frame, seq = self._frame, self._frame_seq
             if frame is None or seq == last:

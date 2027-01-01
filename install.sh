@@ -69,7 +69,7 @@ echo "[2/3] ติดตั้งไลบรารี - ครั้งแร�
 
 # ---------- 4) models ----------
 echo
-echo "[3/3] ดาวน์โหลดโมเดล AI ประมาณ 400 MB ครั้งเดียว ..."
+echo "[3/3] ดาวน์โหลดโมเดล AI ประมาณ 720 MB ครั้งเดียว ..."
 "$VPY" -m facepwk.models || fail "ดาวน์โหลดโมเดลไม่สำเร็จ - ตรวจสอบอินเทอร์เน็ต แล้วลองใหม่"
 echo
 "$VPY" -m facepwk.doctor || true          # self-check: models load, speed of this computer
