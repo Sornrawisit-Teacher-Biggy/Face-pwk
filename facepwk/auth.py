@@ -189,7 +189,8 @@ def required_roles(method: str, path: str, query) -> tuple | None:
     if path == "/api/config" and method == "POST":
         return None  # ตรวจในฟังก์ชัน: เปลี่ยนธีมได้ทุกคน ตั้งค่าอื่นเฉพาะผู้ดูแลระบบ
     admin = ("admin",)
-    if path.startswith(("/api/photos/", "/api/sheet/", "/api/enroll_camera", "/api/adaptive/", "/api/cameras")):
+    if path.startswith(("/api/photos/", "/api/sheet/", "/api/enroll_camera", "/api/adaptive/", "/api/cameras",
+                        "/api/admin/")):
         return admin
     if path.startswith("/api/sync") and method == "POST":
         return admin

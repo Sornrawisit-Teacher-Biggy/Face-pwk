@@ -78,6 +78,8 @@ class DB:
             if "emotion" not in cols:     # added in v1.1 (mood at entry)
                 self.conn.execute("ALTER TABLE events ADD COLUMN emotion TEXT")
                 self.conn.execute("ALTER TABLE events ADD COLUMN happy INTEGER")
+            # the Sheet outbox only needs rows that are still waiting; sent rows older than 30 days go
+            self.conn.execute("DELETE FROM outbox WHERE sent=1 AND ts<?", (time.time() - 30 * 86400,))
             self.conn.commit()
 
     def q(self, sql, args=()):

@@ -1,2 +1,2 @@
 """Face PWK intelligent - ระบบจดจำใบหน้าบุคลากร โรงเรียนประสาทวิทยาคาร (by BiGgy TeaCher)."""
-__version__ = "1.7.1"
+__version__ = "1.8.0"

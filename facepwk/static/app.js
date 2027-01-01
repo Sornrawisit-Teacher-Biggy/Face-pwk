@@ -57,15 +57,17 @@ function greeting() {
 }
 let PAGE = 'live';
 async function showPage(p) {
-  if (p !== 'live' && !ME && !(await loginDialog(`เข้าสู่ระบบเพื่อเปิดหน้า "${$(`.tab[data-page="${p}"]`)?.textContent.trim() || ''}"`))) return;
+  if (p !== 'live' && p !== 'manual' && !ME && !(await loginDialog(`เข้าสู่ระบบเพื่อเปิดหน้า "${$(`.tab[data-page="${p}"]`)?.title || ''}"`))) return;
   if (p === 'settings' && ME?.role !== 'admin') { toast('🔒', 'หน้าตั้งค่าสำหรับผู้ดูแลระบบเท่านั้น', 'กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ', 'err'); return; }
   PAGE = p;
   document.body.classList.toggle('on-live', p === 'live'); wakeLock();
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.page === p));
   $$('.page').forEach(s => s.classList.toggle('hidden', s.id !== 'page-' + p));
-  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, settings: () => { fillSettings(); loadUsers(); }}[p] || (()=>{}))();
+  ({dash: loadDash, people: loadPeople, history: loadHistory, insight: loadInsight, manual: loadManual,
+    settings: () => { fillSettings(); setTab(setTab.cur || 'general'); }}[p] || (()=>{}))();
 }
-$$('.tab').forEach(t => t.onclick = () => showPage(t.dataset.page));
+$$('.tab[data-page]').forEach(t => t.onclick = () => showPage(t.dataset.page));
+function loadManual() { const f = $('#manualFrame'); if (!f.src) f.src = '/static/manual.html'; }
 
 /* ================================================================== toasts, modals */
 function toast(icon, title, msg = '', type = '', ms = 4200) {
@@ -513,7 +515,8 @@ $('#btnManual').onclick = async () => {
   let chosen = null; sel.onchange = () => chosen = pidNow();
   const v = await pr;
   if (v === 'ok' && (chosen || sel.value)) {
-    await api.post('/api/events/manual', {pid: chosen || sel.value});
+    try { const ev = await api.post('/api/events/manual', {pid: chosen || sel.value}); toast('✋', 'บันทึกเข้าแล้ว', esc(ev.name), 'ok'); }
+    catch (e) { toast('❌', 'บันทึกไม่สำเร็จ', esc(e.message), 'err'); }
   }
 };
 
@@ -524,7 +527,9 @@ async function refreshStatus() {
   document.documentElement.dataset.theme = CFG.theme || 'light';
   $('#btnTheme').textContent = CFG.theme === 'dark' ? '☀️' : '🌙';
   $('#ver').textContent = STATUS.version;
-  $('#roomName').textContent = 'กลุ่มงานบริหารทั่วไป';
+  $('#roomName').textContent = CFG.unit_name || 'กลุ่มงานบริหารทั่วไป';
+  $('#verDate').textContent = STATUS.release_date ? `(${STATUS.release_date})` : '';
+  applyMenus();
   $('#hudRoom').textContent = '📍 ' + (CFG.room_name || '');
   if (refreshStatus.mode !== CFG.scan_mode) { refreshStatus.mode = CFG.scan_mode; applyMode(); }
   const g = STATUS.gallery;
@@ -537,7 +542,7 @@ async function refreshStatus() {
     const ok = await confirmBox('🧑‍🏫', 'ยังไม่มีข้อมูลใบหน้าบุคลากร',
       `โฟลเดอร์รูปในเครื่องยังว่างอยู่ (<code>${esc(CFG.photo_dir || '')}</code>)<br>ต้องการ <b>นำเข้ารูปจาก Google Drive</b> มาเก็บไว้ในเครื่องตอนนี้เลยไหม?<br><span class="small muted">ทำครั้งเดียว ครั้งต่อไประบบใช้รูปจากเครื่องทันที ไม่ต้องดาวน์โหลดซ้ำ · หรือจะคัดลอกรูปใส่โฟลเดอร์เองก็ได้</span>`,
       '☁️⬇️ นำเข้าเลย');
-    if (ok) startSync(true);
+    if (ok) { if (CFG.drive_folder) startSync(true); else { await showPage('settings'); toast('🔗', 'วางลิงก์โฟลเดอร์ Google Drive ก่อน', 'ที่การ์ด 💻 โฟลเดอร์รูปต้นฉบับ → ☁️ นำเข้ารูปจาก Google Drive', 'warn', 9000); } }
   }
 }
 setInterval(() => refreshStatus().catch(() => {}), 15000);
@@ -649,7 +654,7 @@ async function personModal(pid) {
     const a = b.dataset.a;
     if (a === 'enroll') { bg._close(); enrollDialog(pid); }
     if (a === 'upload') { bg._close(); uploadDialog(pid); }
-    if (a === 'manual') { const ev = await api.post('/api/events/manual', {pid}); bg._close(); }
+    if (a === 'manual') { const ev = await api.post('/api/events/manual', {pid}); bg._close(); toast('✋', 'บันทึกเข้าแล้ว', esc(ev.name), 'ok'); }
     if (a === 'toggle') { await api.post(`/api/persons/${encodeURIComponent(pid)}/enabled`, {enabled: p.enabled === false}); bg._close(); loadPeople(); toast('👌', 'อัปเดตแล้ว'); }
     if (a === 'resetcam') { if (await confirmBox('♻️', 'ล้างภาพจากกล้อง?', 'ลบใบหน้าที่ลงทะเบียน/เรียนรู้จากกล้องของบุคคลนี้', 'ล้าง', true)) {
       await api.post(`/api/persons/${encodeURIComponent(pid)}/reset_camera`); toast('🧹', 'ล้างเรียบร้อย'); loadPeople(); } }
@@ -710,7 +715,12 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.da
 $('#dropFile').onchange = e => e.target.files[0] && identify(e.target.files[0]);
 async function identify(file) {
   $('#idResult').innerHTML = '⏳ กำลังวิเคราะห์ ...';
-  const r = await (await authFetch('/api/identify', {method: 'POST', body: file})).json();
+  let r;
+  try {
+    const resp = await authFetch('/api/identify', {method: 'POST', body: file});
+    if (!resp.ok) throw new Error(await errText(resp));
+    r = await resp.json();
+  } catch (e) { $('#idResult').innerHTML = `<p style="color:var(--red)">❌ ${esc(e.message)}</p>`; return; }
   const url = URL.createObjectURL(file);
   const boxes = r.faces.map(f => {
     const m = f.matches[0], ok = m && m.score >= r.threshold;
@@ -834,7 +844,7 @@ function applyMode() {
   const m = CFG.scan_mode || 'room';
   $$('#modeBar button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   $$('[data-side]').forEach(el => el.classList.toggle('hidden', el.dataset.side !== m));
-  $('#hudMode').textContent = MODE_TH[m] || ''; $('#fsMode').textContent = MODE_TH[m] || '';
+  $('#hudMode').textContent = $('#fsMode').textContent = modeTitle(m);
   if (applyMode.last && applyMode.last !== m) { clearTimeout(welcomeTimer); $('#welcome').classList.remove('show'); speechSynthesis?.cancel(); }
   applyMode.last = m;
   stageHint(); fsKpi();
@@ -845,13 +855,13 @@ $$('#modeBar button').forEach(b => b.onclick = async () => {
   try {
     const r = await api.post('/api/mode', {mode: b.dataset.m});
     CFG.scan_mode = r.mode; applyMode();
-    toast(MODE_TH[r.mode].split(' ')[0], 'เปลี่ยนเป็น ' + MODE_TH[r.mode].slice(2), r.mode === 'activity' ? 'เลือกกิจกรรมและห้อง แล้วกด ▶️ เริ่มเช็คชื่อ' : '', 'ok');
+    const t = modeTitle(r.mode), sp = t.indexOf(' ');
+    toast(t.slice(0, sp), 'เปลี่ยนเป็น ' + t.slice(sp + 1), r.mode === 'activity' ? 'เลือกกิจกรรมและห้อง แล้วกด ▶️ เริ่มเช็คชื่อ' : '', 'ok');
   } catch (e) { toast('🔒', 'เปลี่ยนโหมดไม่ได้', esc(e.message), 'err'); }
 });
 
 /* ---- 1. activity check-in */
 let SESSION = null, actTab = 'present';
-$$('#actKind button').forEach(b => b.onclick = () => segSet('#actKind', b.dataset.v));
 $$('#actTab button').forEach(b => b.onclick = () => { actTab = b.dataset.v; segSet('#actTab', actTab); renderSession(); });
 async function loadSessionPanel() {
   const r = await api.get('/api/session').catch(() => null);
@@ -878,6 +888,11 @@ function renderSession() {
       <div class="tick">${ab ? '✋ แตะเพื่อเช็คเอง' : '✅'}</div></div>`;
   const list = actTab === 'present' ? [...att].reverse().map(a => item(a, false)) : absent.map(a => item(a, true));
   $('#actList').innerHTML = list.join('') || `<div class="empty"><div class="e">${actTab === 'present' ? '👀' : '🎉'}</div>${actTab === 'present' ? 'ให้ทุกคนมองกล้องสักครู่' : exp ? 'มาครบทุกคนแล้ว!' : 'ไม่ได้ระบุห้อง จึงไม่มีรายชื่อที่ต้องมา'}</div>`;
+  $$('#actList .feed-item:not(.absent)').forEach(el => el.onclick = async () => {
+    if (!(await confirmBox('↩️', 'ยกเลิกการเช็คชื่อคนนี้?', `${esc(el.dataset.name)} ${esc(el.dataset.klass)}<br><span class="small muted">ใช้เมื่อระบบหรือผู้ใช้เช็คชื่อผิดคน · จะกลับไปอยู่ในรายชื่อ "ยังไม่พบ"</span>`, 'ยกเลิกเช็คชื่อ', true))) return;
+    try { const r = await api.post('/api/session/manual', {pid: el.dataset.pid, remove: true}); SESSION = r.session; renderSession(); }
+    catch (e) { toast('❌', 'ทำไม่ได้', esc(e.message), 'err'); }
+  });
   $$('#actList .feed-item.absent').forEach(el => el.onclick = async () => {
     if (!(await confirmBox('✋', 'เช็คชื่อด้วยตนเอง?', `${esc(el.dataset.name)} ${esc(el.dataset.klass)}`, '✅ มาแล้ว'))) return;
     const r = await api.post('/api/session/manual', {pid: el.dataset.pid, name: el.dataset.name, klass: el.dataset.klass, no: el.dataset.no});
@@ -1105,7 +1120,7 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 'f') toggleFull();
   else if (k === 'escape' && $('#stage').classList.contains('fs') && !document.fullscreenElement) toggleFull(false);
-  else if (['1', '2', '3'].includes(k)) $(`#modeBar button[data-m="${['activity', 'room', 'smile'][+k - 1]}"]`).click();
+  else if (['1', '2', '3'].includes(k)) $$('#modeBar button:not(.hidden)')[+k - 1]?.click();
   else if (k === ' ') { e.preventDefault(); $('#btnPause').click(); }
   else if (k === 'v') $('#btnMute').click();
   else if (k === 'p') $('#btnSnap').click();
@@ -1118,7 +1133,9 @@ document.addEventListener('keydown', e => {
   try { await refreshStatus(); } catch (e) { toast('❌', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', esc(e.message), 'err'); }
   connectWS();
   loadToday().catch(() => {});
-  setInterval(() => { if (new Date().getHours() === 0 && new Date().getMinutes() === 0) { loadToday(); loadSmiles(); } }, 60000);
+  // a new day: reload today's lists (checks the date itself, so a sleeping laptop or a slow timer cannot miss it)
+  let today = ymd(new Date());
+  setInterval(() => { const d = ymd(new Date()); if (d !== today) { today = d; loadToday().catch(() => {}); loadSmiles(); if (PAGE === 'dash') { $('#dDay').value = d; loadDash(); } } }, 30000);
   const [g, e] = greeting();
   setTimeout(() => toast(e, `${g}ค่ะ 😊`, 'ระบบ Face PWK intelligent พร้อมทำงาน', 'ok'), 600);
 })();
@@ -1295,3 +1312,162 @@ document.addEventListener('click', async e => {
   } catch (x) { toast('❌', 'ดำเนินการไม่สำเร็จ', esc(x.message), 'err'); }
   loadUsers();
 });
+
+/* ================================================================== v1.8 admin: menus the admin manages */
+const MODE_DEF = {activity: ['📋', 'เช็คชื่อ'], room: ['🚪', 'เข้าห้อง'], smile: ['😊', 'ยิ้มหรือยัง']};
+function modeTitle(m) {
+  const c = (CFG.scan_modes || []).find(x => x.id === m);
+  if (!c || (c.label === MODE_DEF[m]?.[1] && c.icon === MODE_DEF[m]?.[0])) return MODE_TH[m] || '';
+  return `${c.icon} ${c.label}`;
+}
+function applyMenus() {
+  const key = JSON.stringify([CFG.nav_menus, CFG.scan_modes, CFG.activity_kinds, CFG.custom_links]);
+  if (applyMenus.key === key) return;
+  applyMenus.key = key;
+  const links = $('#navLinks');
+  for (const m of CFG.nav_menus || []) {
+    const t = $(`.tab[data-page="${m.id}"]`); if (!t) continue;
+    t.innerHTML = `<span class="ti">${esc(m.icon)}</span> <span class="tl">${esc(m.label)}</span>`; t.title = m.label;
+    t.classList.toggle('hidden', !m.visible);
+    links.before(t);                              // same order as the list
+  }
+  links.innerHTML = (CFG.custom_links || []).filter(l => l.visible !== false).map(l =>
+    `<a class="tab link" href="${esc(l.url)}" target="_blank" rel="noopener" title="${esc(l.label)} · ${esc(l.url)}"><span class="ti">${esc(l.icon)}</span> <span class="tl">${esc(l.label)}</span></a>`).join('');
+  const bar = $('#modeBar');
+  for (const m of CFG.scan_modes || []) {
+    const b = $(`button[data-m="${m.id}"]`, bar); if (!b) continue;
+    b.innerHTML = `${esc(m.icon)} <span>${esc(m.label)}</span>`; b.classList.toggle('hidden', !m.visible);
+    bar.appendChild(b);
+  }
+  const kinds = CFG.activity_kinds || [], cur = segGet('#actKind');
+  $('#actKind').innerHTML = kinds.map(k => `<button data-v="${esc(k.label)}">${esc(k.icon)} ${esc(k.label.replace(/^(กิจกรรม|การเรียน)(?=.)/, ''))}</button>`).join('');
+  segSet('#actKind', kinds.some(k => k.label === cur) ? cur : kinds[0]?.label);
+  $$('#actKind button').forEach(b => b.onclick = () => segSet('#actKind', b.dataset.v));
+  $('#hudMode').textContent = $('#fsMode').textContent = modeTitle(CFG.scan_mode || 'room');
+}
+
+/* ---- settings sub-pages */
+function setTab(v) {
+  setTab.cur = v; segSet('#setTabs', v);
+  $$('#page-settings [data-stab]').forEach(el => el.classList.toggle('hidden', el.dataset.stab !== v));
+  ({users: loadUsers, menus: renderMenuEditor, data: loadData, about: loadAbout}[v] || (() => {}))();
+}
+$$('#setTabs button').forEach(b => b.onclick = () => setTab(b.dataset.v));
+
+/* ---- menu editor */
+let MENU = null;
+const clone = o => JSON.parse(JSON.stringify(o));
+function renderMenuEditor(fresh = true) {
+  if (fresh || !MENU) MENU = {nav: clone(CFG.nav_menus || []), modes: clone(CFG.scan_modes || []),
+    kinds: clone(CFG.activity_kinds || []), links: clone(CFG.custom_links || [])};
+  const LOCK = ['live', 'settings'];
+  const sw = (on, i, list) => `<label class="switch" title="แสดง/ซ่อน"><input type="checkbox" data-vis="${list}:${i}" ${on ? 'checked' : ''}><i></i></label>`;
+  const mv = (i, n, list) => `<button class="mv" data-mv="${list}:${i}:-1" ${i === 0 ? 'disabled' : ''} title="เลื่อนขึ้น">▲</button><button class="mv" data-mv="${list}:${i}:1" ${i === n - 1 ? 'disabled' : ''} title="เลื่อนลง">▼</button>`;
+  const txt = (v, list, i, f, cls, ph = '') => `<input type="text" class="${cls}" value="${esc(v)}" data-ed="${list}:${i}:${f}" placeholder="${ph}">`;
+  const del = (i, list) => `<button class="mv" data-del="${list}:${i}" title="ลบ">🗑️</button>`;
+  $('#mNav').innerHTML = MENU.nav.map((m, i, a) => `<div class="mrow ${m.visible ? '' : 'off'}">${txt(m.icon, 'nav', i, 'icon', 'ic')}${txt(m.label, 'nav', i, 'label', 'lb')}
+    ${LOCK.includes(m.id) ? '<span class="lock" title="ซ่อนไม่ได้">🔒</span>' : sw(m.visible, i, 'nav')}${mv(i, a.length, 'nav')}</div>`).join('');
+  $('#mModes').innerHTML = MENU.modes.map((m, i, a) => `<div class="mrow ${m.visible ? '' : 'off'}">${txt(m.icon, 'modes', i, 'icon', 'ic')}${txt(m.label, 'modes', i, 'label', 'lb')}
+    ${sw(m.visible, i, 'modes')}${mv(i, a.length, 'modes')}</div>`).join('');
+  $('#mKinds').innerHTML = MENU.kinds.map((m, i, a) => `<div class="mrow">${txt(m.icon, 'kinds', i, 'icon', 'ic')}${txt(m.label, 'kinds', i, 'label', 'lb', 'ชื่อกิจกรรม')}
+    ${mv(i, a.length, 'kinds')}${a.length > 1 ? del(i, 'kinds') : ''}</div>`).join('');
+  $('#mLinks').innerHTML = MENU.links.map((m, i, a) => `<div class="mrow ${m.visible === false ? 'off' : ''}">${txt(m.icon, 'links', i, 'icon', 'ic')}${txt(m.label, 'links', i, 'label', 'lb', 'ชื่อเมนู')}
+    ${txt(m.url, 'links', i, 'url', 'url', 'https://...')}${sw(m.visible !== false, i, 'links')}${mv(i, a.length, 'links')}${del(i, 'links')}</div>`).join('')
+    || '<div class="small muted">ยังไม่มีเมนูลิงก์</div>';
+  const card = $('#menusCard');
+  $$('[data-ed]', card).forEach(el => el.oninput = () => { const [l, i, f] = el.dataset.ed.split(':'); MENU[l][+i][f] = el.value; });
+  $$('[data-vis]', card).forEach(el => el.onchange = () => { const [l, i] = el.dataset.vis.split(':'); MENU[l][+i].visible = el.checked; renderMenuEditor(false); });
+  $$('[data-mv]', card).forEach(el => el.onclick = () => { const [l, i, d] = el.dataset.mv.split(':'), a = MENU[l], j = +i + +d;
+    [a[+i], a[j]] = [a[j], a[+i]]; renderMenuEditor(false); });
+  $$('[data-del]', card).forEach(el => el.onclick = () => { const [l, i] = el.dataset.del.split(':'); MENU[l].splice(+i, 1); renderMenuEditor(false); });
+}
+$('#mKindAdd').onclick = () => { MENU.kinds.push({icon: '📌', label: ''}); renderMenuEditor(false); $$('#mKinds input.lb').pop()?.focus(); };
+$('#mLinkAdd').onclick = () => { MENU.links.push({icon: '🔗', label: '', url: '', visible: true}); renderMenuEditor(false); $$('#mLinks input.lb').pop()?.focus(); };
+$('#mSave').onclick = async () => {
+  if (!MENU.modes.some(m => m.visible)) { toast('⚠️', 'ต้องเปิดอย่างน้อย 1 ระบบสแกน', '', 'warn'); return; }
+  try {
+    const r = await api.post('/api/config', {nav_menus: MENU.nav, scan_modes: MENU.modes,
+      activity_kinds: MENU.kinds.filter(k => k.label.trim()), custom_links: MENU.links.filter(l => l.label.trim() || l.url.trim())});
+    CFG = r.config; applyMenus(); applyMode(); renderMenuEditor(); toast('💾', 'บันทึกเมนูแล้ว', 'ทุกหน้าจอจะเห็นเมนูใหม่ภายใน 15 วินาที', 'ok');
+  } catch (e) { toast('❌', 'บันทึกเมนูไม่ได้', esc(e.message), 'err', 8000); }
+};
+$('#mReset').onclick = async () => {
+  if (!(await confirmBox('↩️', 'คืนค่าเมนูเริ่มต้น?', 'ชื่อ ไอคอน ลำดับ และการซ่อนเมนู กลับเป็นแบบเดิม (เมนูลิงก์ที่เพิ่มไว้จะถูกลบ)', 'คืนค่า'))) return;
+  const d = await api.get('/api/admin/defaults');
+  MENU = {nav: d.nav_menus.map(m => ({...m, visible: true})), modes: d.scan_modes.map(m => ({...m, visible: true})), kinds: clone(d.activity_kinds), links: []};
+  renderMenuEditor(false); toast('↩️', 'คืนค่าแล้ว', 'กด 💾 บันทึกเมนู เพื่อใช้งาน', 'warn');
+};
+
+/* ---- data management */
+async function loadData() {
+  try {
+    const d = await api.get('/api/admin/data');
+    const st = (e, v, l) => `<div>${e} <b>${v}</b><span>${l}</span></div>`;
+    $('#dataStats').innerHTML = `<div class="stat-grid">
+      ${st('🚪', d.events.toLocaleString(), 'รายการเข้าห้อง' + (d.events_first ? ` ตั้งแต่ ${thShort(d.events_first)}` : ''))}
+      ${st('📋', d.sessions.toLocaleString(), `ครั้งเช็คชื่อ · ${d.attendance.toLocaleString()} รายชื่อ`)}
+      ${st('😊', d.smiles.toLocaleString(), 'รอยยิ้มที่บันทึก')}
+      ${st('❓', d.unknowns.toLocaleString(), 'ใบหน้าไม่รู้จัก')}
+      ${st('📸', d.snapshots.files.toLocaleString(), `ภาพ · ${d.snapshots.mb} MB`)}
+      ${st('🧑‍🎓', d.persons.toLocaleString(), `ใบหน้าในระบบ · รายชื่อ ${d.roster.students + d.roster.staff}`)}</div>`;
+  } catch (e) { $('#dataStats').textContent = '❌ ' + e.message; }
+  loadSessions();
+}
+$('#dataReload').onclick = loadData;
+$$('[data-clean]').forEach(b => b.onclick = async () => {
+  const what = b.dataset.clean, days = +$('#cleanDays').value || 90;
+  const name = b.parentElement.querySelector('b').textContent;
+  const msg = what === 'outbox' ? 'ลบคิวที่ส่งเข้า Google Sheet สำเร็จแล้ว' : `ลบข้อมูลที่เก่ากว่า <b>${days} วัน</b> · ลบแล้วกู้คืนไม่ได้ (ยกเว้นจากไฟล์สำรอง)`;
+  if (!(await confirmBox(what === 'events' ? '🗑️' : '🧹', `ล้าง${name}?`, msg, 'ล้างเลย', true))) return;
+  try { const r = await api.post('/api/admin/cleanup', {what, days}); toast('🧹', `ล้างแล้ว ${r.deleted.toLocaleString()} รายการ`, esc(name), 'ok'); loadData(); }
+  catch (e) { toast('❌', 'ล้างไม่ได้', esc(e.message), 'err'); }
+});
+async function loadSessions() {
+  const rows = await api.get('/api/sessions').catch(() => []);
+  $('#sesCount').textContent = `${rows.length} ครั้งล่าสุด`;
+  $('#sesTable').innerHTML = `<tr><th>วันที่</th><th>เวลา</th><th>กิจกรรม</th><th>ชั้น/ห้อง</th><th>มา</th><th></th></tr>` + (rows.map(r => `<tr>
+    <td>${thShort(r.day)}</td><td>${hm(r.started)}${r.ended ? '–' + hm(r.ended) : ' <span class="badge g">กำลังเช็ค</span>'}</td>
+    <td><b>${esc(r.kind || '')}</b>${r.title ? ' · ' + esc(r.title) : ''}</td><td>${esc((r.classes || []).join(', ') || 'ทุกคน')}</td>
+    <td><span class="badge">${r.present} คน</span></td>
+    <td style="white-space:nowrap"><button class="btn sm" data-sv="${r.id}">👁️ ดู</button> <a class="btn sm" href="/api/sessions/${r.id}/export.csv">⬇️ CSV</a>
+      <button class="btn sm danger" data-sd="${r.id}">🗑️</button></td></tr>`).join('')
+    || '<tr><td colspan="6"><div class="empty"><div class="e">📋</div>ยังไม่มีการเช็คชื่อ</div></td></tr>');
+  $$('[data-sv]').forEach(b => b.onclick = () => sessionModal(+b.dataset.sv));
+  $$('[data-sd]').forEach(b => b.onclick = async () => {
+    if (!(await confirmBox('🗑️', 'ลบการเช็คชื่อครั้งนี้?', 'รายชื่อคนที่มาในครั้งนี้จะถูกลบถาวร แนะนำดาวน์โหลด CSV ก่อน', 'ลบ', true))) return;
+    try { await api.del('/api/sessions/' + b.dataset.sd); toast('🗑️', 'ลบแล้ว'); loadSessions(); if (SESSION?.id === +b.dataset.sd) { SESSION = null; renderSession(); } }
+    catch (e) { toast('❌', 'ลบไม่ได้', esc(e.message), 'err'); }
+  });
+}
+async function sessionModal(sid) {
+  const v = await api.get('/api/sessions/' + sid);
+  const row = (a, ab) => `<tr><td>${esc(a.klass || '')}</td><td>${esc(a.no || '')}</td><td>${esc(a.name)}</td>
+    <td>${ab ? '<span class="badge r">ไม่พบ</span>' : `<span class="badge g">มา ${hm(a.ts)}</span>${a.manual ? ' ✋' : ''}`}</td></tr>`;
+  modal(`📋 ${esc(v.kind || '')}${v.title ? ' · ' + esc(v.title) : ''}`, `<p class="small muted">${thDate(new Date(v.started * 1000))} · ${hm(v.started)} น. ·
+    มา ${v.attendance.length} คน${v.expected ? ` จาก ${v.expected} · ไม่พบ ${v.absent.length}` : ''}</p>
+    <div class="tbl-wrap" style="max-height:60vh"><table class="t"><tr><th>ชั้น</th><th>เลขที่</th><th>ชื่อ-สกุล</th><th>สถานะ</th></tr>
+    ${v.attendance.map(a => row(a, false)).join('')}${v.absent.map(a => row(a, true)).join('')}</table></div>`,
+    [{label: 'ปิด', cls: 'ghost'}]);
+}
+
+/* ---- about / version */
+async function loadAbout() {
+  try {
+    const a = await api.get('/api/admin/about');
+    const up = a.system.uptime_s, upt = up > 86400 ? `${Math.floor(up / 86400)} วัน` : up > 3600 ? `${Math.floor(up / 3600)} ชม.` : `${Math.floor(up / 60)} นาที`;
+    const kv = o => `<dl class="kv">${Object.entries(o).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+    $('#aboutBox').innerHTML = `<div class="set-grid">
+      <div class="card"><div class="about-hero"><img src="/static/logo.png" alt=""><div><div class="small muted">Face PWK intelligent</div>
+        <div class="v">v${esc(a.version)}</div><div class="small">ออกเมื่อ ${thDate(new Date(a.release_date + 'T00:00:00'))}</div></div></div>
+        <p class="small muted">ระบบจดจำใบหน้าอัจฉริยะ โรงเรียนประสาทวิทยาคาร · พัฒนาโดย BiGgy TeaCher · ประมวลผลในเครื่องนี้ 100% 🔒</p>
+        <h4>🧠 โมเดล AI</h4>${kv({'จดจำใบหน้า': a.models.rec_model === 'accurate' ? 'ArcFace R50 (แม่นยำสูง)' : 'MobileFaceNet (เร็ว)',
+          'ตัวประมวลผล': a.models.providers.join(', '), 'วิเคราะห์อารมณ์': a.models.emotion ? '✅ พร้อม' : '—',
+          'ใบหน้าในระบบ': `${a.gallery.persons} คน · ${a.gallery.embeddings} ลายเซ็น`})}
+        <h4>💻 เครื่องนี้</h4>${kv({'ระบบปฏิบัติการ': `${a.system.os} (${a.system.machine})`, 'Python': a.system.python,
+          'ONNX Runtime': a.system.onnxruntime, 'OpenCV': a.system.opencv, 'CPU': `${a.system.cpu} คอร์`, 'เปิดมาแล้ว': upt,
+          'ฐานข้อมูล': `${a.system.db_mb} MB`, 'โฟลเดอร์ข้อมูล': a.system.data_dir, 'โฟลเดอร์รูป': a.system.photo_dir})}</div>
+      <div class="card"><h3>🆕 ประวัติการอัปเดต</h3>${a.changelog.map((c, i) => `<div class="cl-item ${i === 0 ? 'now' : ''}">
+        <b>v${esc(c.version)}</b> <span class="small muted">${thShort(c.date)} ${+c.date.slice(0, 4) + 543}</span>${i === 0 ? ' <span class="badge g">ใช้อยู่</span>' : ''}
+        <ul>${c.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')}</div></div>`;
+  } catch (e) { $('#aboutBox').innerHTML = `<div class="card">❌ ${esc(e.message)}</div>`; }
+}
