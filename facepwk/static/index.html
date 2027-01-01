@@ -368,8 +368,10 @@
       <div class="card">
         <h3>🧠 ความฉลาดของ AI</h3>
         <div class="field"><label>โมเดลจดจำใบหน้า</label>
-          <div class="seg" id="sModel"><button data-v="accurate">🎯 แม่นยำสูง (ArcFace R50)</button><button data-v="fast">⚡ เร็ว (MobileFaceNet)</button></div>
+          <div class="seg" id="sModel"><button data-v="accurate">🎯 แม่นยำสูง (ArcFace + LVFace)</button><button data-v="fast">⚡ เร็ว (MobileFaceNet)</button></div>
           <span class="hint">เปลี่ยนโมเดลแล้วระบบจะวิเคราะห์รูปใหม่อัตโนมัติ</span></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="second_model"><i></i></span> 🤝 ใช้สองโมเดลช่วยกันตัดสิน (เฉพาะโหมดแม่นยำสูง)</label>
+          <span class="hint" id="secondHint"></span></div>
         <div class="field"><label>เกณฑ์ยืนยันตัวตน: <b id="v_match_threshold"></b></label><input type="range" min="0.25" max="0.7" step="0.01" data-k="match_threshold">
           <span class="hint">สูง = เข้มงวด (ผิดคนน้อยลง) · ต่ำ = จำง่ายขึ้น</span></div>
         <div class="field"><label>จำนวนเฟรมที่ต้องตรงกันก่อนยืนยัน: <b id="v_confirm_votes"></b></label><input type="range" min="1" max="7" step="1" data-k="confirm_votes"></div>

@@ -3,6 +3,8 @@
 Models come from the InsightFace "buffalo_l" pack:
   det_10g.onnx   - SCRFD-10G detector with 5 facial landmarks
   w600k_r50.onnx - ArcFace ResNet-50 trained on WebFace600K (512-d embedding)
+Second opinion (optional, v1.9):
+  LVFace-S_Glint360K.onnx - vision transformer trained on other data (ByteDance, ICCV 2025)
 """
 from __future__ import annotations
 
@@ -37,6 +39,8 @@ def _session(path: str, threads: int = 0) -> ort.InferenceSession:
         so.intra_op_num_threads = threads
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.log_severity_level = 3
+    # several models share the processor: idle threads must sleep, not burn a core while waiting
+    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(path, sess_options=so, providers=_providers())
 
 
@@ -46,6 +50,7 @@ class Face:
     score: float
     kps: np.ndarray             # 5x2 landmarks
     embedding: np.ndarray | None = None
+    embedding2: np.ndarray | None = None    # second recognition model
     quality: dict = field(default_factory=dict)
 
     @property
@@ -112,21 +117,22 @@ class SCRFD:
 
     def detect(self, img: np.ndarray, size: int = 640, thresh: float = 0.5,
                max_num: int = 0) -> list[Face]:
-        input_size = self.fixed_size or (size, size)
         h, w = img.shape[:2]
-        im_ratio = h / w
-        model_ratio = input_size[1] / input_size[0]
-        if im_ratio > model_ratio:
-            new_h = input_size[1]
-            new_w = int(new_h / im_ratio)
+        if self.fixed_size:
+            in_w, in_h = self.fixed_size
+        elif size >= 320:
+            # camera frames are wide: a square input would spend ~45% of the work on black padding
+            m = max(h, w)
+            in_w = max(32, int(np.ceil(w * size / m / 32)) * 32)
+            in_h = max(32, int(np.ceil(h * size / m / 32)) * 32)
         else:
-            new_w = input_size[0]
-            new_h = int(new_w * im_ratio)
-        scale = new_h / h
+            in_w = in_h = size                 # small face crops: one constant shape is fastest
+        scale = min(in_w / w, in_h / h, size / max(h, w) if not self.fixed_size else np.inf)
+        new_w, new_h = max(1, min(in_w, round(w * scale))), max(1, min(in_h, round(h * scale)))
         resized = cv2.resize(img, (new_w, new_h))
-        det_img = np.zeros((input_size[1], input_size[0], 3), dtype=np.uint8)
+        det_img = np.zeros((in_h, in_w, 3), dtype=np.uint8)
         det_img[:new_h, :new_w] = resized
-        blob = cv2.dnn.blobFromImage(det_img, 1.0 / 128, input_size,
+        blob = cv2.dnn.blobFromImage(det_img, 1.0 / 128, (in_w, in_h),
                                      (127.5, 127.5, 127.5), swapRB=True)
         with self._lock:
             outs = self.session.run(self.output_names, {self.input_name: blob})
@@ -316,6 +322,7 @@ class FaceEngine:
             raise FileNotFoundError("ไม่พบไฟล์โมเดล (det_10g.onnx / w600k_r50.onnx) ใน " + model_dir)
         self.detector = SCRFD(det)
         self.recognizer = ArcFace(rec)
+        self.second = None
         self.det_size = det_size
         self.providers = self.detector.session.get_providers()
 
@@ -326,22 +333,33 @@ class FaceEngine:
         crops = [align_face(img, f.kps) for f in faces]
         if not crops:
             return
-        embs = self.recognizer.embed_aligned(crops)
-        for f, e in zip(faces, embs):
+        for f, e in zip(faces, self.recognizer.embed_aligned(crops)):
             f.embedding = e
+        if self.second is not None:
+            for f, e in zip(faces, self.second.embed_aligned(crops)):
+                f.embedding2 = e
 
-    def largest_face_embedding(self, img) -> tuple[Face | None, np.ndarray | None]:
-        """For enrollment photos: find the dominant face (tries several scales)."""
-        best = None
-        for size in (640, 960, 480):
-            faces = self.detect(img, size=size, thresh=0.45)
-            if faces:
-                best = max(faces, key=lambda f: f.width * f.height * f.score)
-                break
-        if best is None:
-            return None, None
-        self.embed(img, [best])
-        return best, best.embedding
+    def find_main_face(self, img) -> tuple[Face | None, np.ndarray]:
+        """Dominant face of an enrollment photo, plus the image it was found in: very tight crops
+        are given a border and photos lying on their side are turned before giving up."""
+        def best_in(im, sizes):
+            for size in sizes:
+                faces = self.detect(im, size=size, thresh=0.45)
+                good = [f for f in faces if kps_plausible(f.kps, f.bbox)] or faces
+                if good:
+                    return max(good, key=lambda f: f.width * f.height * f.score)
+            return None
+
+        face = best_in(img, (640, 960, 480))
+        if face is not None and kps_plausible(face.kps, face.bbox):
+            return face, img
+        pad = int(max(img.shape[:2]) * 0.35)
+        for alt in (cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_REPLICATE),
+                    cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+            f = best_in(alt, (640,))
+            if f is not None and kps_plausible(f.kps, f.bbox):
+                return f, alt
+        return face, img
 
 
 # --------------------------------------------------------------------------- emotion

@@ -152,6 +152,7 @@ def install(app: FastAPI, S) -> None:
             "changelog": [{"version": v, "date": d, "items": items} for v, d, items in CHANGELOG],
             "models": {"recognizer": S.paths.get("tag"), "rec_model": S.cfg.get("rec_model"),
                        "providers": S.pipeline.detector.session.get_providers(),
+                       "second": S.pipeline.second is not None,
                        "emotion": S.pipeline.emotion_net is not None},
             "system": {"python": platform.python_version(), "os": f"{platform.system()} {platform.release()}",
                        "machine": platform.machine(), "onnxruntime": ort_v, "opencv": cv2.__version__,

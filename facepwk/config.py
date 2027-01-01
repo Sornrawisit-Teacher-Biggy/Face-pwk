@@ -44,6 +44,7 @@ DEFAULTS = {
     "mirror": True,
     # --- recognition
     "rec_model": "accurate",             # accurate (ArcFace R50) | fast (MobileFaceNet)
+    "second_model": True,                # LVFace helps when ArcFace alone is not clearly sure
     "det_size": 480,
     "det_thresh": 0.55,
     "match_threshold": 0.40,             # cosine similarity to accept a match
