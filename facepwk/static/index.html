@@ -42,7 +42,14 @@
   <button class="tab" data-page="people">👥 บุคลากร</button>
   <button class="tab" data-page="history">📜 ประวัติการเข้า</button>
   <button class="tab" data-page="insight">🧠 ข้อมูลเชิงลึก</button>
+  <button class="tab" data-page="manual">📘 คู่มือ</button>
   <button class="tab" data-page="settings">⚙️ ตั้งค่า</button>
+  <span id="navLinks" class="nav-links"></span>
+  <div class="mode-pills" id="modeBar" title="เลือกระบบ (กดเลข 1 2 3 บนแป้นพิมพ์ก็ได้)">
+    <button data-m="activity" title="1. เช็คชื่อกิจกรรม: หน้าเสาธง · พัฒนาผู้เรียน · เรียนรายวิชา">📋 <span>เช็คชื่อ</span></button>
+    <button data-m="room" title="2. ใครเข้าห้องบ้าง: ตรวจคนเข้าห้อง พร้อมเสียงอ่านชื่อ">🚪 <span>เข้าห้อง</span></button>
+    <button data-m="smile" title="3. วันนี้คุณยิ้มหรือยัง? ยิ้มก่อน แล้วบอกชื่อ">😊 <span>ยิ้มหรือยัง</span></button>
+  </div>
   <div class="sp"></div>
   <span class="chip" id="chipCam"><i class="dot"></i>กล้อง</span>
   <span class="chip" id="chipAI"><i class="dot"></i>AI</span>
@@ -65,7 +72,16 @@
             <span class="h" id="hudRoom">📍 ห้องกลุ่มงานบริหารทั่วไป</span>
             <span class="h" id="hudFaces">👤 0 ใบหน้า</span>
           </div>
-          <div class="hud hud-r"><span class="h" id="hudFps">⚡ -- fps</span></div>
+          <div class="guide" id="hudGuide" role="status" hidden></div>
+          <div class="hud hud-r"><span class="h" id="hudMode"></span><span class="h" id="hudFps">⚡ -- fps</span>
+            <button class="h hb" id="btnMute" title="ปิด/เปิดเสียงอ่านชื่อ (V)">🔊</button>
+            <button class="h hb" id="btnSnap" title="บันทึกภาพหน้าจอกล้อง พร้อมกรอบชื่อ (P)">📸</button>
+            <button class="h hb" id="btnFull" title="เต็มหน้าจอ (F)">⛶ เต็มจอ</button></div>
+          <div class="hint-bar hidden" id="stageHint"></div>
+          <div class="fs-top" id="fsTop"><div class="fs-clock"><b id="fsTime">--:--</b><span id="fsDate"></span></div>
+            <div class="fs-title"><img src="/static/logo.png" alt=""><div><b>Face PWK intelligent</b><span id="fsMode"></span></div></div>
+            <div class="fs-kpi" id="fsKpi"></div></div>
+          <div class="ticker" id="ticker"></div>
           <div class="placeholder" id="placeholder">
             <div class="big">📷</div>
             <div style="font-size:20px;font-weight:600">กำลังเชื่อมต่อกล้อง ...</div>
@@ -73,18 +89,58 @@
           </div>
           <div class="welcome" id="welcome"></div>
         </div>
-        <div class="row" style="margin-top:12px">
-          <button class="btn" id="btnPause">⏸️ หยุดชั่วคราว</button>
-          <button class="btn" id="btnEnrollLive">➕ ลงทะเบียนใบหน้าจากกล้อง</button>
-          <button class="btn ghost" id="btnManual">✋ บันทึกเข้าด้วยตนเอง</button>
+        <div class="row live-ctl">
+          <button class="btn sm" id="btnPause">⏸️ หยุดชั่วคราว</button>
+          <button class="btn sm" id="btnEnrollLive">➕ ลงทะเบียนใบหน้าจากกล้อง</button>
+          <button class="btn sm ghost" id="btnManual">✋ บันทึกเข้าด้วยตนเอง</button>
           <span class="sp" style="flex:1"></span>
-          <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยันตัวตน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล</span>
+          <span class="small muted">🟧 ตรวจจับ · 🟨 กำลังยืนยัน · 🟩 ยืนยันแล้ว · 🟥 ไม่อยู่ในฐานข้อมูล · ⌨️ <a href="#" id="lnkKeys">ปุ่มลัด</a></span>
         </div>
       </div>
-      <div class="side">
+      <div class="side hidden" data-side="activity">
+        <div class="card" id="actForm">
+          <h3>📋 เริ่มเช็คชื่อ</h3>
+          <div class="field"><label>กิจกรรม</label>
+            <div class="seg wrap" id="actKind">
+            </div></div>
+          <div class="field"><label>ชื่อวิชา / กิจกรรม (ไม่ใส่ก็ได้)</label><input type="text" id="actTitle" placeholder="เช่น คณิตศาสตร์ ค21101 · ลูกเสือ · ชุมนุมดนตรี"></div>
+          <div class="field"><label>ชั้น/ห้องที่ต้องมา (ไม่ใส่ = ทุกคน)</label><input type="text" id="actClasses" list="classList" placeholder="เช่น ม.1/2  หรือ  ม.1/2, ม.1/3  หรือ  ม.1 (ทั้งระดับ)">
+            <datalist id="classList"></datalist>
+            <span class="hint">ระบบจะแสดงรายชื่อคนที่ยังไม่มา จากไฟล์รายชื่อนักเรียน</span></div>
+          <button class="btn pri" id="actStart" style="width:100%">▶️ เริ่มเช็คชื่อ</button>
+          <div class="small muted" id="actLast" style="margin-top:10px"></div>
+        </div>
+        <div class="card hidden" id="actRun" style="flex:1;display:flex;flex-direction:column;min-height:0">
+          <h3 style="margin-bottom:4px"><span id="actName">📋 เช็คชื่อ</span></h3>
+          <div class="small muted" id="actInfo"></div>
+          <div class="kpis" style="margin:10px 0">
+            <div class="kpi k3"><div class="e">✅</div><div class="v" id="actPresent">0</div><div class="l">มาแล้ว</div></div>
+            <div class="kpi k6"><div class="e">⏳</div><div class="v" id="actAbsent">-</div><div class="l">ยังไม่พบ</div></div>
+          </div>
+          <div class="progress"><i id="actBar"></i></div>
+          <div class="seg" id="actTab" style="margin:10px 0"><button data-v="present" class="on">✅ มาแล้ว</button><button data-v="absent">⏳ ยังไม่พบ</button></div>
+          <div class="feed att" id="actList" style="flex:1"></div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn danger" id="actStop">⏹️ จบการเช็คชื่อ</button>
+            <button class="btn" id="actCsv">⬇️ CSV</button>
+          </div>
+        </div>
+      </div>
+      <div class="side hidden" data-side="smile">
+        <div class="smile-hero"><div class="sh-e">😊</div><div><b>วันนี้คุณยิ้มหรือยัง?</b><div class="small">ยิ้มให้กล้อง แล้วระบบจะบอกชื่อคุณ 💛</div></div></div>
+        <div class="kpis">
+          <div class="kpi k3"><div class="e">😄</div><div class="v" id="smCount">0</div><div class="l">คนยิ้มวันนี้</div></div>
+          <div class="kpi k5"><div class="e">💛</div><div class="v" id="smAvg">-</div><div class="l">ระดับความสุขเฉลี่ย</div></div>
+        </div>
+        <div class="card" style="flex:1">
+          <h3>🌈 รอยยิ้มล่าสุด <span class="sub">วันนี้</span></h3>
+          <div class="feed" id="smFeed"><div class="empty"><div class="e">😊</div>ยังไม่มีใครยิ้มให้กล้องวันนี้</div></div>
+        </div>
+      </div>
+      <div class="side" data-side="room">
         <div class="kpis">
           <div class="kpi k1"><div class="e">🚪</div><div class="v" id="kEntries">0</div><div class="l">ครั้งที่เข้าห้องวันนี้</div></div>
-          <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="kUnique">0</div><div class="l">บุคลากร (ไม่ซ้ำ)</div></div>
+          <div class="kpi k2"><div class="e">🧑‍🏫</div><div class="v" id="kUnique">0</div><div class="l">คน (ไม่ซ้ำ)</div></div>
         </div>
         <div class="card" style="flex:1">
           <h3>🔔 เข้าห้องล่าสุด <span class="sub" id="feedSub">วันนี้</span></h3>
@@ -179,16 +235,65 @@
     </div>
   </section>
 
+  <!-- ============================================================ MANUAL -->
+  <section class="page hidden" id="page-manual">
+    <div class="toolbar">
+      <h2 style="margin:0">📘 คู่มือการใช้งาน</h2>
+      <span style="flex:1"></span>
+      <a class="btn" href="/static/manual.html" target="_blank">↗️ เปิดในแท็บใหม่ / พิมพ์</a>
+    </div>
+    <iframe id="manualFrame" class="manual-frame" title="คู่มือการใช้งาน" loading="lazy"></iframe>
+  </section>
+
   <!-- ============================================================ SETTINGS -->
   <section class="page hidden" id="page-settings">
-    <div class="card hidden users-card" id="usersCard">
+    <div class="seg stabs" id="setTabs">
+      <button data-v="general" class="on">⚙️ ตั้งค่าระบบ</button><button data-v="menus">🧭 จัดการเมนู</button>
+      <button data-v="data">🗂️ จัดการข้อมูล</button><button data-v="users">👥 บัญชีผู้ใช้</button><button data-v="about">ℹ️ เกี่ยวกับระบบ</button>
+    </div>
+    <div class="card hidden" data-stab="menus" id="menusCard">
+      <h3>🧭 จัดการเมนู <span class="sub">ซ่อน/แสดง · เปลี่ยนชื่อและไอคอน · เลื่อนลำดับด้วย ▲ ▼ · เพิ่มเมนูใหม่</span></h3>
+      <div class="menu-grid">
+        <div><h4>📑 เมนูหลัก (แถบด้านบน)</h4><div class="mlist" id="mNav"></div>
+          <p class="hint">🔒 สแกนสด และ ตั้งค่า ซ่อนไม่ได้ (กันผู้ดูแลเข้าหน้าตั้งค่าไม่ได้)</p></div>
+        <div><h4>🎛️ ระบบสแกน (ปุ่ม 1 · 2 · 3)</h4><div class="mlist" id="mModes"></div>
+          <p class="hint">ต้องเปิดไว้อย่างน้อย 1 ระบบ · ระบบที่ซ่อนจะกดเลือกไม่ได้</p></div>
+        <div><h4>📋 ประเภทกิจกรรมเช็คชื่อ</h4><div class="mlist" id="mKinds"></div>
+          <button class="btn sm" id="mKindAdd">➕ เพิ่มประเภทกิจกรรม</button></div>
+        <div><h4>🔗 เมนูลิงก์เพิ่มเติม (เปิดเว็บในแท็บใหม่)</h4><div class="mlist" id="mLinks"></div>
+          <button class="btn sm" id="mLinkAdd">➕ เพิ่มเมนูลิงก์</button>
+          <p class="hint">เช่น 📗 Google Sheet บันทึกการเข้า · 🏫 เว็บไซต์โรงเรียน · 📝 แบบฟอร์มลา</p></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn ghost" id="mReset">↩️ คืนค่าเริ่มต้น</button><button class="btn pri" id="mSave">💾 บันทึกเมนู</button></div>
+    </div>
+    <div class="hidden" data-stab="data">
+      <div class="set-grid">
+        <div class="card"><h3>📦 ข้อมูลในเครื่อง <span class="sub"><button class="btn sm" id="dataReload">🔄</button></span></h3>
+          <div id="dataStats" class="small muted">กำลังโหลด ...</div>
+          <div class="row" style="margin-top:12px"><a class="btn pri" href="/api/admin/backup" id="btnBackup">💾 สำรองข้อมูล (ZIP)</a></div>
+          <p class="hint">ไฟล์สำรองมีฐานข้อมูล การตั้งค่า และรายชื่อ (ไม่รวมรูป) · เก็บไว้ในที่ปลอดภัย เพราะมีชื่อนักเรียนและบุคลากร 🔒</p></div>
+        <div class="card"><h3>🧹 ล้างข้อมูลเก่า</h3>
+          <div class="field"><label>เก็บข้อมูลย้อนหลัง (วัน)</label><input type="number" id="cleanDays" value="90" min="7" style="width:120px"></div>
+          <div class="clean-list">
+            <div><b>📸 ภาพตอนเข้าห้อง/เช็คชื่อ</b><span class="small muted">ลบเฉพาะรูปที่เก่ากว่านี้ รายการยังอยู่ครบ</span><button class="btn sm" data-clean="snapshots">🧹 ล้าง</button></div>
+            <div><b>❓ ใบหน้าที่ไม่รู้จัก</b><span class="small muted">ลบรายการและรูปคนแปลกหน้าที่เก่ากว่านี้</span><button class="btn sm" data-clean="unknowns">🧹 ล้าง</button></div>
+            <div><b>📬 คิวที่ส่งเข้า Sheet แล้ว</b><span class="small muted">ลบเฉพาะที่ส่งสำเร็จแล้ว (ในชีตยังอยู่)</span><button class="btn sm" data-clean="outbox">🧹 ล้าง</button></div>
+            <div><b>🚪 ประวัติการเข้าห้อง</b><span class="small muted">ลบถาวร แนะนำสำรองข้อมูลหรือดาวน์โหลด CSV ก่อน</span><button class="btn sm danger" data-clean="events">🗑️ ลบ</button></div>
+          </div></div>
+      </div>
+      <div class="card" style="margin-top:16px"><h3>📋 ประวัติการเช็คชื่อกิจกรรม <span class="sub" id="sesCount"></span></h3>
+        <div class="tbl-wrap" style="max-height:420px"><table class="t" id="sesTable"></table></div></div>
+    </div>
+    <div class="hidden" data-stab="about" id="aboutBox"></div>
+    <div class="card hidden users-card" id="usersCard" data-stab="users">
       <div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">👥 บัญชีผู้ใช้และทีมงาน</h3>
         <button class="btn pri" id="btnUserAdd">➕ เพิ่มบัญชี</button></div>
       <p class="small muted">ผู้ดูแลระบบเพิ่ม/แก้ไข/ระงับ/ลบบัญชี และตั้งรหัสผ่านใหม่ให้ทีมงานได้ · 👑 Admin424 คือบัญชีผู้ดูแลหลัก (ลบ/ระงับไม่ได้ รหัสผ่านเปลี่ยนได้โดยเจ้าของบัญชีเท่านั้น) ·
         <b>ผู้ดูแลระบบ</b> ตั้งค่า/ลงทะเบียนใบหน้า/ลบรายการ · <b>หัวหน้ากลุ่ม/เจ้าหน้าที่</b> ดูแดชบอร์ด ประวัติ บุคลากร และบันทึกเข้าด้วยตนเอง</p>
       <div style="overflow-x:auto"><table class="t users-tbl"><thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อที่แสดง</th><th>บทบาท</th><th>สถานะ</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody id="usersBody"></tbody></table></div>
     </div>
-    <div class="set-grid">
+    <div class="set-grid" data-stab="general">
       <div class="card">
         <h3>💻 โฟลเดอร์รูปต้นฉบับบุคลากร (ในเครื่อง)</h3>
         <p class="small muted" style="margin-top:0">ระบบอ่านรูปจากโฟลเดอร์นี้โดยตรง ไม่ต้องดาวน์โหลดจาก Google Drive ทุกครั้ง ·
@@ -217,6 +322,31 @@
       </div>
 
       <div class="card">
+        <h3>🎒 รายชื่อนักเรียนและบุคลากร</h3>
+        <p class="small muted" style="margin-top:0">ใช้บอกว่าใบหน้าคือใคร: <b>นักเรียน</b> แสดงชื่อ-สกุล + ชั้น/ห้อง + เลขที่ ·
+          <b>ครู/บุคลากร</b> แสดงชื่อ-สกุล + กลุ่มสาระการเรียนรู้ + ตำแหน่ง · เก็บไว้ในเครื่องนี้เท่านั้น 🔒
+          (ระบบอ่านเฉพาะ ชื่อ ชั้น เลขที่ รหัสนักเรียน กลุ่มสาระ ตำแหน่ง ไม่อ่านวันเกิด/เลขบัตรประชาชน/เบอร์โทร)</p>
+        <div class="field"><label>ลิงก์ Google Sheet / ไฟล์ Excel บน Drive (บรรทัดละ 1 ลิงก์)</label>
+          <textarea id="rosterUrls" rows="3" placeholder="https://docs.google.com/spreadsheets/d/..."></textarea>
+          <span class="hint">ต้องแชร์แบบ "ทุกคนที่มีลิงก์ดูได้" · ถ้าไม่ได้แชร์ ให้ดาวน์โหลดเป็น .xlsx แล้วกด 📤 อัปโหลดไฟล์</span></div>
+        <div class="row"><button class="btn pri" id="btnRosterImport">⬇️ นำเข้ารายชื่อจากลิงก์</button>
+          <button class="btn" id="btnRosterUpload">📤 อัปโหลดไฟล์ .xlsx / .csv</button><input type="file" id="rosterFile" accept=".xlsx,.csv" multiple hidden>
+          <button class="btn ghost" id="btnRosterMiss">🔎 ดูชื่อที่ยังจับคู่ไม่ได้</button></div>
+        <div class="small muted" id="rosterStatus" style="margin-top:10px"></div>
+        <h3 style="margin-top:20px">🖼️ รูปนักเรียนจาก Google Drive</h3>
+        <div class="field"><label>ลิงก์โฟลเดอร์รูปนักเรียน (โฟลเดอร์ ม.1 … ม.6 › ม.1-1 … › ด.ญ.ชื่อ นามสกุล.jpg)</label>
+          <input type="text" data-k="student_drive_folder" placeholder="https://drive.google.com/drive/folders/...">
+          <span class="hint">นำเข้าไว้ในโฟลเดอร์ย่อย "นักเรียน" ของโฟลเดอร์รูปในเครื่อง · ชั้น/ห้องอ่านจากชื่อโฟลเดอร์ · ครั้งแรกอาจใช้เวลานาน (หลายพันรูป)</span></div>
+        <button class="btn" id="btnImportStudents">☁️⬇️ นำเข้ารูปนักเรียน</button>
+        <h3 style="margin-top:20px">🎛️ โหมดการทำงาน</h3>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="activity_voice"><i></i></span> 📋 เช็คชื่อกิจกรรม: อ่านชื่อทุกคนที่เช็คชื่อได้ (ปิดไว้ถ้าคนเยอะ)</label></div>
+        <div class="field"><label>📋 ขนาดใบหน้าขั้นต่ำตอนเช็คชื่อกลุ่มใหญ่: <b id="v_activity_min_face"></b> px</label><input type="range" min="28" max="80" step="2" data-k="activity_min_face">
+          <span class="hint">ต่ำ = จับหน้าคนที่อยู่ไกลได้ แต่แม่นน้อยลง</span></div>
+        <div class="field"><label>😊 ต้องยิ้มชัดแค่ไหนถึงนับว่ายิ้ม: <b id="v_smile_threshold"></b></label><input type="range" min="0.3" max="0.9" step="0.05" data-k="smile_threshold">
+          <span class="hint">สูง = ต้องยิ้มกว้าง ๆ · ต่ำ = ยิ้มนิดเดียวก็นับ</span></div>
+      </div>
+
+      <div class="card">
         <h3>📷 กล้อง</h3>
         <div class="field"><label>ใช้กล้องแบบ</label>
           <div class="seg" id="sCamMode">
@@ -232,13 +362,16 @@
         </div>
         <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="mirror"><i></i></span> กลับภาพซ้าย-ขวาแบบกระจก</label></div>
         <div class="field"><label>ชื่อห้อง/จุดติดตั้ง</label><input type="text" data-k="room_name"></div>
+        <div class="field"><label>ชื่อหน่วยงาน (แสดงบนแถบหัวเว็บ)</label><input type="text" data-k="unit_name" placeholder="เช่น กลุ่มงานบริหารทั่วไป"></div>
       </div>
 
       <div class="card">
         <h3>🧠 ความฉลาดของ AI</h3>
         <div class="field"><label>โมเดลจดจำใบหน้า</label>
-          <div class="seg" id="sModel"><button data-v="accurate">🎯 แม่นยำสูง (ArcFace R50)</button><button data-v="fast">⚡ เร็ว (MobileFaceNet)</button></div>
+          <div class="seg" id="sModel"><button data-v="accurate">🎯 แม่นยำสูง (ArcFace + LVFace)</button><button data-v="fast">⚡ เร็ว (MobileFaceNet)</button></div>
           <span class="hint">เปลี่ยนโมเดลแล้วระบบจะวิเคราะห์รูปใหม่อัตโนมัติ</span></div>
+        <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="second_model"><i></i></span> 🤝 ใช้สองโมเดลช่วยกันตัดสิน (เฉพาะโหมดแม่นยำสูง)</label>
+          <span class="hint" id="secondHint"></span></div>
         <div class="field"><label>เกณฑ์ยืนยันตัวตน: <b id="v_match_threshold"></b></label><input type="range" min="0.25" max="0.7" step="0.01" data-k="match_threshold">
           <span class="hint">สูง = เข้มงวด (ผิดคนน้อยลง) · ต่ำ = จำง่ายขึ้น</span></div>
         <div class="field"><label>จำนวนเฟรมที่ต้องตรงกันก่อนยืนยัน: <b id="v_confirm_votes"></b></label><input type="range" min="1" max="7" step="1" data-k="confirm_votes"></div>
@@ -271,10 +404,10 @@
         <div class="row"><button class="btn sm" id="btnTestWelcome">🎬 ทดลองป๊อปอัพต้อนรับ</button></div>
       </div>
     </div>
-    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn pri" id="btnSave">💾 บันทึกการตั้งค่า</button></div>
+    <div class="row" data-stab="general" style="justify-content:flex-end;margin-top:16px"><button class="btn pri" id="btnSave">💾 บันทึกการตั้งค่า</button></div>
   </section>
 </main>
-<footer>😊 <b>Face PWK intelligent</b> v<span id="ver"></span> · พัฒนาโดย <b>BiGgy TeaCher</b> · โรงเรียนประสาทวิทยาคาร สพม.สุรินทร์ · ประมวลผลในเครื่องนี้ 100% 🔒</footer>
+<footer>😊 <b>Face PWK intelligent</b> v<span id="ver"></span> <span id="verDate"></span> · พัฒนาโดย <b>BiGgy TeaCher</b> · โรงเรียนประสาทวิทยาคาร สพม.สุรินทร์ · ประมวลผลในเครื่องนี้ 100% 🔒</footer>
 <div id="toasts"></div>
 <canvas id="confetti"></canvas>
 <script src="/static/app.js"></script>

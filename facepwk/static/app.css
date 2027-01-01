@@ -305,3 +305,132 @@ table.users-tbl tr.off td{opacity:.55}
 .dialog.auth .mb{padding-top:16px}
 @media (max-width:1500px){.ub-who small{display:none}}
 @media (max-width:1400px){.ub-who b{display:none}}
+
+/* ================================================================== v1.4 scan mode menu */
+.seg.wrap{flex-wrap:wrap}
+textarea{width:100%;resize:vertical}
+.feed.att .feed-item{animation:none}
+.feed-item.absent{opacity:.8;cursor:pointer}
+.feed-item.absent:hover{border-color:var(--o)}
+.feed-item .tick{margin-left:auto;font-size:12px;color:var(--ink2);white-space:nowrap}
+.smile-hero{display:flex;align-items:center;gap:14px;padding:16px;border-radius:18px;color:#fff;
+  background:linear-gradient(135deg,#F472B6,#F59E0B);box-shadow:var(--shadow)}
+.smile-hero b{font-size:20px}
+.smile-hero .sh-e{font-size:44px;animation:bob 2.4s ease-in-out infinite}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-5px) rotate(-8deg)}}
+.welcome.smile{border-color:#F472B6}
+.welcome.smile .greet{color:#DB2777}
+.welcome.attend{border-color:#22C55E}
+.pcard .dp.sub2{font-size:11.5px;opacity:.9}
+
+/* ================================================================== v1.6 big camera + full screen */
+.mode-pills{display:inline-flex;gap:3px;margin-left:10px;padding:3px;border-radius:13px;background:var(--o-50);border:1px solid var(--line)}
+.mode-pills button{border:0;background:transparent;border-radius:10px;padding:6px 11px;cursor:pointer;font-weight:500;color:var(--ink2);white-space:nowrap;transition:.15s}
+.mode-pills button:hover{color:var(--o2)}
+.mode-pills button.on{background:linear-gradient(135deg,#F7893F,#E8590C);color:#fff;box-shadow:0 4px 12px -4px rgba(232,89,12,.7)}
+body:not(.on-live) .mode-pills{display:none}
+/* live page: slim header so the camera gets the space */
+body.on-live .banner{height:70px;gap:12px}
+body.on-live .logo{width:50px;height:50px}
+body.on-live .school h1{font-size:21px}
+body.on-live .school .en{font-size:10.5px;margin-top:1px}
+body.on-live .school .area,body.on-live .brand .pill,body.on-live .brand .by{display:none}
+body.on-live .brand h2{font-size:24px;margin:0}
+body.on-live .clock .t{font-size:22px} body.on-live .clock .emblem{width:40px;height:40px}
+body.on-live .banner .temple{height:70px} body.on-live .banner .temple2{height:60px}
+body.on-live .nav{padding:6px 24px}
+body.on-live main{padding-top:12px}
+body.on-live footer{display:none}
+.live{grid-template-columns:minmax(0,1fr) 340px;gap:14px}
+/* as big as the window allows, but always 16:9 so the picture has no black bars */
+.stage{aspect-ratio:16/9;width:min(100%,calc((100vh - 190px) * 16 / 9));min-width:min(100%,640px);margin:0 auto}
+.kiosk .stage{width:min(100%,calc((100vh - 140px) * 16 / 9))}
+body.on-live .tab{padding:7px 11px}
+body.on-live #chipSheet{display:none}
+.nav{overflow-x:auto;scrollbar-width:none}
+.side .feed{max-height:calc(100vh - 380px)}
+.live-ctl{margin-top:8px;gap:6px}
+.hud .hb{border:0;cursor:pointer;font:inherit;color:#fff;transition:.15s}
+.hud .hb:hover{background:rgba(242,101,34,.85)}
+.hint-bar{position:absolute;left:50%;top:54px;transform:translateX(-50%);z-index:4;background:rgba(234,88,12,.92);color:#fff;
+  padding:8px 16px;border-radius:999px;font-size:14px;box-shadow:0 8px 22px -8px rgba(0,0,0,.6);white-space:nowrap}
+/* full screen: the camera fills the display, with a clock, the mode and live counts on top */
+.fs-top,.ticker{display:none}
+.stage.fs{position:fixed;inset:0;z-index:200;height:100vh;width:100vw;border-radius:0;border:0}
+.stage:fullscreen{height:100vh;width:100vw;border-radius:0;border:0}
+.stage.fs .fs-top{display:flex;position:absolute;left:0;right:0;top:0;z-index:3;align-items:center;gap:18px;padding:14px 22px 40px;
+  background:linear-gradient(180deg,rgba(0,0,0,.72),rgba(0,0,0,0));color:#fff;pointer-events:none}
+.stage.fs .hud{top:auto;bottom:16px} .stage.fs .hud-r{bottom:16px}
+.stage.fs .hint-bar{top:96px}
+.fs-clock b{display:block;font-size:42px;line-height:1;font-variant-numeric:tabular-nums}
+.fs-clock span{font-size:14px;opacity:.85}
+.fs-title{display:flex;align-items:center;gap:10px;margin-left:8px}
+.fs-title img{width:46px;height:46px;border-radius:50%;background:#fff}
+.fs-title b{display:block;font-size:20px} .fs-title span{font-size:14px;opacity:.9}
+.fs-kpi{margin-left:auto;display:flex;gap:10px}
+.fs-kpi div{background:rgba(255,255,255,.14);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.25);border-radius:16px;padding:6px 16px;text-align:center}
+.fs-kpi b{display:block;font-size:30px;line-height:1.1} .fs-kpi span{font-size:12.5px;opacity:.9}
+.stage.fs .ticker{display:flex;position:absolute;left:0;right:0;bottom:56px;z-index:3;gap:10px;padding:0 18px;overflow:hidden;pointer-events:none;
+  mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+.ticker .tk{display:flex;align-items:center;gap:8px;flex:none;background:rgba(15,23,42,.72);backdrop-filter:blur(6px);color:#fff;
+  border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 14px 4px 4px;font-size:14px;animation:tkin .5s cubic-bezier(.2,.9,.3,1.3)}
+.ticker .tk img{width:32px;height:32px;border-radius:50%;object-fit:cover}
+.ticker .tk small{opacity:.75}
+@keyframes tkin{from{transform:translateY(20px) scale(.8);opacity:0}}
+.stage.fs .welcome{bottom:110px}
+.keys td{padding:4px 10px} .keys kbd{background:var(--o-50);border:1px solid var(--line);border-radius:6px;padding:1px 8px;font-family:inherit}
+@media (max-width:1250px){.stage{width:100%} .mode-pills span{display:none}}
+@media (max-width:1560px){body.on-live .chip{font-size:0;gap:0;padding:7px} body.on-live .chip .dot{margin:0}}
+/* ---- camera-turning advice (activity mode, v1.7) */
+.guide{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:3;padding:8px 18px;border-radius:999px;
+  color:#fff;font-weight:600;font-size:16px;white-space:nowrap;pointer-events:none;background:rgba(0,0,0,.6)}
+.guide[hidden]{display:none}
+.stage.fs .guide{bottom:70px;font-size:22px}
+.guide[data-state=ok]{background:rgba(22,130,70,.9)}
+.guide[data-state=wait]{background:rgba(180,85,5,.94)}
+.guide[data-state=slow],.guide[data-state=too_far]{background:rgba(190,40,40,.92)}
+
+/* ---------------------------------------------------------------- v1.8 admin: menus, data, about, manual */
+.nav-links{display:contents}
+.tab.link{color:var(--ink2)}
+.tab.link::after{content:"↗";font-size:11px;margin-left:3px;opacity:.6}
+.stabs{margin-bottom:16px;font-size:15px}
+.stabs button{padding:8px 16px;font-size:14.5px}
+.menu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:18px}
+.menu-grid h4{margin:6px 0 10px}
+.mlist{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.mrow{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:12px;background:var(--o-50)}
+.mrow.off{opacity:.55}
+.mrow input[type=text]{padding:6px 8px;border-radius:8px;min-width:0}
+.mrow .ic{width:46px;text-align:center}
+.mrow .lb{flex:1}
+.mrow{flex-wrap:wrap}
+.mrow .url{flex:1 1 100%;order:10}
+.mrow .mv{border:0;background:transparent;cursor:pointer;font-size:14px;padding:4px 5px;border-radius:6px;color:var(--ink2)}
+.mrow .mv:hover{background:var(--o-soft)}
+.mrow .mv:disabled{opacity:.25;cursor:default}
+.mrow .lock{font-size:13px;width:40px;text-align:center}
+.clean-list{display:flex;flex-direction:column;gap:8px}
+.clean-list>div{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;column-gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:12px}
+.clean-list>div button{grid-row:1/3;grid-column:2;align-self:center}
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.stat-grid>div{background:var(--o-50);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+.stat-grid b{display:block;font-size:20px;color:var(--o3)}
+.about-hero{display:flex;align-items:center;gap:18px}
+.about-hero img{width:72px;height:72px}
+.about-hero .v{font-size:34px;font-weight:700;color:var(--o2);line-height:1}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14px}
+.kv dt{color:var(--ink2)}
+.kv dd{margin:0;word-break:break-all}
+.cl-item{border-left:3px solid var(--line);padding:2px 0 10px 14px;position:relative}
+.cl-item::before{content:"";position:absolute;left:-7px;top:6px;width:11px;height:11px;border-radius:50%;background:var(--line)}
+.cl-item.now{border-color:var(--o)}
+.cl-item.now::before{background:var(--o)}
+.cl-item ul{margin:4px 0 0;padding-left:18px;font-size:14px}
+.manual-frame{width:100%;height:calc(100vh - 210px);min-height:520px;border:1px solid var(--line);border-radius:var(--r);background:#fff}
+#actList .feed-item:not(.absent){cursor:pointer}
+.btn.ub-login{white-space:nowrap}
+/* live page on a laptop: the menu shows icons only (the open page keeps its name; hover shows the name) */
+@media (max-width:1560px){body.on-live .tab:not(.on) .tl{display:none} body.on-live .tab:not(.on){padding:7px 9px}}
+@media (max-width:1560px){.chip{font-size:0;gap:0;padding:7px} .chip .dot{margin:0} .tab{padding:8px 10px} .ub-who small{display:none}}
+@media (max-width:1560px){.chip.ub-who,body.on-live .chip.ub-who{font-size:12.5px;gap:5px;padding:5px 10px}}

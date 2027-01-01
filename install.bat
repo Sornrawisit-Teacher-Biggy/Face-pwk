@@ -48,9 +48,12 @@ if errorlevel 1 goto :piperr
 
 rem ---------- 4) models ----------
 echo.
-echo [3/3] ดาวน์โหลดโมเดล AI ประมาณ 400 MB ครั้งเดียว ...
+echo [3/3] ดาวน์โหลดโมเดล AI ประมาณ 720 MB ครั้งเดียว ...
 "%VPY%" -m facepwk.models
 if errorlevel 1 goto :modelerr
+
+rem ---------- 5) self-check (speed of this PC, models load) ----------
+"%VPY%" -m facepwk.doctor
 
 powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Face PWK intelligent.lnk');$s.TargetPath='%~dp0start.bat';$s.WorkingDirectory='%~dp0';$s.IconLocation='%SystemRoot%\System32\shell32.dll,160';$s.Save()" >nul 2>nul
 echo.

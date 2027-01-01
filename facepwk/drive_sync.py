@@ -40,7 +40,7 @@ class RemoteFile:
 
 
 # --------------------------------------------------------------------------- names
-_TITLE_RE = re.compile(r"^(ว่าที่\s*ร\.?\s*[ตทอ]\.?|ว่าที่ร้อยตรี|ดร\.|นางสาว|น\.ส\.|นาย|นาง|Mr\.?|Mrs\.?|Ms\.?|Miss)\s*")
+_TITLE_RE = re.compile(r"^(ด\.ช\.|ด\.ญ\.|เด็กชาย|เด็กหญิง|ว่าที่\s*ร\.?\s*[ตทอ]\.?|ว่าที่ร้อยตรี|ดร\.|นางสาว|น\.ส\.|นาย|นาง|Mr\.?|Mrs\.?|Ms\.?|Miss)\s*")
 
 
 def parse_person(filename: str, folders: list) -> dict:
@@ -62,7 +62,13 @@ def parse_person(filename: str, folders: list) -> dict:
         dept = folders[0]
         dept = re.sub(r"^\s*\d+\s*", "", dept)
         dept = re.sub(r"\s*[\(\[].*?[\)\]]\s*", " ", dept).strip()
-    return {"pid": pid, "name": name, "code": code, "dept": dept,
+    # students: same name can exist in two classes, so the class (from a folder such as
+    # "ม.1-2") is part of the id. Staff ids stay as before.
+    from .roster import class_from_folders
+    klass = class_from_folders(folders or [])
+    if klass and "/" in klass:
+        pid = f"{pid}@{klass.replace('/', '-')}"      # no "/" in ids: they are used in URLs
+    return {"pid": pid, "name": name, "code": code, "dept": dept, "klass": klass,
             "dept_folder": folders[0] if folders else ""}
 
 
@@ -162,6 +168,18 @@ def local_path(root: str, fid: str) -> str:
     return os.path.join(root, *fid[len("local:"):].split("/"))
 
 
+def fetch_retry(source, f: "RemoteFile", tries: int = 4) -> bytes:
+    """Google answers "too many requests" part-way through thousands of photos: wait and retry."""
+    for n in range(tries):
+        try:
+            return source.fetch(f)
+        except Exception:  # noqa: BLE001
+            if n == tries - 1:
+                raise
+            time.sleep(2 * 2 ** n + (hash(f.id) % 10) / 10)
+    raise RuntimeError("ดาวน์โหลดไม่สำเร็จ")
+
+
 def fetch_public(file_id: str, size: int = 1600) -> bytes:
     """Download a link-shared Drive image. Thumbnail endpoint first (small + fast)."""
     urls = [f"https://drive.google.com/thumbnail?id={file_id}&sz=w{size}",
@@ -256,6 +274,11 @@ def import_to_local(source, root: str, progress, old_cache: "PhotoCache | None" 
     lock = threading.Lock()
     moved = {}            # drive id -> new local id (lets the gallery keep old embeddings)
 
+    def save_state():
+        with open(state_path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=1)
+        os.replace(state_path + ".tmp", state_path)
+
     def job(f: RemoteFile, rel: str):
         data = None
         old = (old_cache.manifest.get(f.id) if old_cache else None) or {}
@@ -263,7 +286,7 @@ def import_to_local(source, root: str, progress, old_cache: "PhotoCache | None" 
             with open(old["local"], "rb") as fh:           # reuse an earlier download
                 data = fh.read()
         if data is None:
-            data = source.fetch(f)
+            data = fetch_retry(source, f)
         if not rel.lower().endswith(IMAGE_EXT):
             rel += _ext_for(data)
         dst = local_path(root, "local:" + rel)
@@ -286,9 +309,11 @@ def import_to_local(source, root: str, progress, old_cache: "PhotoCache | None" 
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{f.name}: {e}")
             rate = done / max(time.time() - t0, 1e-3)
-            progress(done=done, message=f"⬇️ นำเข้า {done}/{len(todo)} · {rate:.1f} รูป/วินาที")
-    with open(state_path, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=1)
+            bad = f" · ไม่สำเร็จ {len(errors)}" if errors else ""
+            progress(done=done, message=f"⬇️ นำเข้า {done}/{len(todo)} · {rate:.1f} รูป/วินาที{bad}")
+            if done % 100 == 0:
+                save_state()              # closing the app half-way must not lose the progress
+    save_state()
     return {"remote": len(files), "imported": len(todo) - len(errors), "skipped": skipped,
             "errors": errors, "moved": moved}
 

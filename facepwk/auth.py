@@ -177,7 +177,10 @@ def required_roles(method: str, path: str, query) -> tuple | None:
     """None = ไม่ต้องเข้าสู่ระบบ (หน้าสแกนสดในห้อง/โหมด Kiosk), มิฉะนั้นคืนบทบาทที่อนุญาต"""
     if path == "/" or path.startswith(("/static/", "/faces/", "/snapshots/", "/api/auth/")) or path == "/favicon.ico":
         return None
-    if method == "GET" and path in ("/api/status", "/api/persons"):
+    if method == "GET" and path in ("/api/status", "/api/persons", "/api/session"):
+        return None
+    # หน้าสแกนสด โหมดวัดรอยยิ้ม: รายชื่อคนที่ยิ้มวันนี้
+    if method == "GET" and path == "/api/smiles" and not query.get("day"):
         return None
     # ฟีดหน้าสแกนสด: รายการเข้าห้องของวันนี้
     if method == "GET" and path == "/api/events" and query.get("day") == datetime.now().strftime("%Y-%m-%d") \
@@ -186,9 +189,14 @@ def required_roles(method: str, path: str, query) -> tuple | None:
     if path == "/api/config" and method == "POST":
         return None  # ตรวจในฟังก์ชัน: เปลี่ยนธีมได้ทุกคน ตั้งค่าอื่นเฉพาะผู้ดูแลระบบ
     admin = ("admin",)
-    if path.startswith(("/api/photos/", "/api/sheet/", "/api/enroll_camera", "/api/adaptive/", "/api/cameras")):
+    if path.startswith(("/api/photos/", "/api/sheet/", "/api/enroll_camera", "/api/adaptive/", "/api/cameras",
+                        "/api/admin/")):
         return admin
-    if path == "/api/sync" and method == "POST":
+    if path.startswith("/api/sync") and method == "POST":
+        return admin
+    if path.startswith("/api/roster/") and method == "POST":
+        return admin
+    if path.startswith("/api/sessions/") and method == "DELETE":
         return admin
     if path.startswith("/api/persons/") and method == "POST":
         return admin
