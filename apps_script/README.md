@@ -2,7 +2,7 @@
 
 ใช้เชื่อม **Face PWK intelligent** กับ Google Sheet "Face PWK intelligent" และอ่านโฟลเดอร์รูปบุคลากรด้วยสิทธิ์ของคุณเอง
 
-1. เปิด Google Sheet: https://docs.google.com/spreadsheets/d/1sBMJDCqw2HdcyJsuw-vH6yY55z4aJJekEvrHWK_CmE4/edit
+1. เปิด Google Sheet ที่จะใช้เก็บบันทึก (สร้างใหม่ หรือใช้ไฟล์เดิมของโรงเรียน)
 2. เมนู **ส่วนขยาย → Apps Script**
 3. ลบโค้ดเดิม แล้ววางโค้ดทั้งหมดจากไฟล์ [`Code.gs`](Code.gs) → กด 💾 บันทึก
 4. เลือกฟังก์ชัน **`setup`** ที่แถบด้านบน → กด **▶ เรียกใช้** → อนุญาตสิทธิ์ (Drive + Sheets)

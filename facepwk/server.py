@@ -21,9 +21,10 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from . import auth
+from . import admin_api, auth
 from .config import DATA_DIR, MODEL_DIR, Config
 from .db import DB
+from .changelog import RELEASE_DATE
 from .drive_sync import (IMAGE_EXT, PhotoCache, ensure_photo_dir, has_photos, import_to_local,
                          make_drive_source, migrate_cache, parse_person, safe_name, scan_local)
 from .engine import SCRFD, ArcFace, FaceEngine
@@ -210,6 +211,7 @@ def create_app() -> FastAPI:
     S = AppState()
     app.state.S = S
     A = auth.install(app, os.path.join(DATA_DIR, "facepwk.db"))  # PWK Admin Standard
+    admin_api.install(app, S)                                     # about / menus / data management (v1.8)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/", response_class=HTMLResponse)
@@ -234,7 +236,7 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------ status / config
     @app.get("/api/status")
     def status():
-        return {"version": __version__, "config": S.cfg.public(), "gallery": S.gallery.stats(),
+        return {"version": __version__, "release_date": RELEASE_DATE, "config": S.cfg.public(), "gallery": S.gallery.stats(),
                 "providers": S.pipeline.detector.session.get_providers(),
                 "model": S.paths["tag"], "sync": {k: v for k, v in S.sync_state.items()},
                 "camera": {"running": S.camera.running, "error": S.camera.error,
@@ -250,12 +252,20 @@ def create_app() -> FastAPI:
         if set(body) - {"theme"}:          # เปลี่ยนธีมได้ทุกคน (หน้า Kiosk) ตั้งค่าอื่นเฉพาะผู้ดูแลระบบ
             A.require(req, ("admin",))
         old = dict(S.cfg)
+        clean = {}
         for k, v in body.items():
-            if k not in S.cfg:
+            if k not in S.cfg or k in ("photo_dir", "config_version"):
                 continue
             if k == "apps_script_token" and isinstance(v, str) and v.startswith("••••"):
                 continue
-            S.cfg[k] = v
+            clean[k] = admin_api.clamp(k, admin_api.clean_value(k, v, S.cfg.get(k)))
+        if "scan_mode" in clean and clean["scan_mode"] not in Pipeline.MODES:
+            clean.pop("scan_mode")
+        S.cfg.update(clean)                  # all values checked first: one bad value changes nothing
+        vis = [m["id"] for m in S.cfg.public()["scan_modes"] if m["visible"]]
+        if S.cfg.get("scan_mode") not in vis:          # the admin hid the mode that is running
+            S.cfg["scan_mode"] = vis[0]
+            S.bus.emit({"type": "mode", "mode": vis[0]})
         S.cfg.save()
         cam_keys = ("camera_mode", "camera_source", "camera_width", "camera_height")
         if any(old.get(k) != S.cfg.get(k) for k in cam_keys):
@@ -349,6 +359,8 @@ def create_app() -> FastAPI:
         mode = (await req.json()).get("mode")
         if mode not in Pipeline.MODES:
             raise HTTPException(400, "โหมดไม่ถูกต้อง")
+        if not any(m["id"] == mode and m["visible"] for m in S.cfg.public()["scan_modes"]):
+            raise HTTPException(400, "ผู้ดูแลระบบปิดระบบนี้ไว้")
         S.cfg["scan_mode"] = mode
         S.cfg.save()
         S.bus.emit({"type": "mode", "mode": mode})

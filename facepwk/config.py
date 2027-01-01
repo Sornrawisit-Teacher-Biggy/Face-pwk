@@ -18,10 +18,10 @@ DEFAULTS = {
     "auto_scan_minutes": 10,             # re-check the folder for new/changed photos (no download)
     # --- Google Drive (optional, only to IMPORT photos into the local folder) / Sheet
     "import_mode": "public",             # public | apps_script
-    "drive_folder": "https://drive.google.com/drive/folders/1oQK9OuNovBTjzF1aJMWrm3NelRjfAy7O",
+    "drive_folder": "",                  # staff photo folder link: pasted in Settings, never kept in the code
     "apps_script_url": "",
     "apps_script_token": "",
-    "sheet_url": "https://docs.google.com/spreadsheets/d/1sBMJDCqw2HdcyJsuw-vH6yY55z4aJJekEvrHWK_CmE4/edit",
+    "sheet_url": "",
     "sheet_logging": True,
     # --- students (v1.4): photos are imported into <photo folder>/นักเรียน/ม.1/ม.1-2/...
     "student_drive_folder": "",          # Drive folder: ม.1 .. ม.6 / ม.1-1 .. / "ด.ญ.ชื่อ นามสกุล.jpg"
@@ -65,7 +65,36 @@ DEFAULTS = {
     "confetti": True,
     "theme": "light",
     "kiosk_pin": "",
+    # --- v1.8 admin: menus the admin can show / hide / rename / reorder / add (no code changes)
+    "unit_name": "กลุ่มงานบริหารทั่วไป",    # shown in the banner pill
+    "nav_menus": [],                     # [{id, icon, label, visible}] order = order on screen; [] = defaults
+    "scan_modes": [],                    # [{id, icon, label, visible}] for 📋 / 🚪 / 😊
+    "activity_kinds": [],                # [{icon, label}] buttons on "เริ่มเช็คชื่อ"; [] = defaults
+    "custom_links": [],                  # [{icon, label, url}] extra menu buttons that open a web page
 }
+
+# the built-in menus (ids are fixed; icon / label / order / visible can be changed by the admin)
+NAV_DEFAULTS = [
+    {"id": "live", "icon": "🎥", "label": "สแกนสด"},
+    {"id": "dash", "icon": "📊", "label": "แดชบอร์ด"},
+    {"id": "people", "icon": "👥", "label": "บุคลากร"},
+    {"id": "history", "icon": "📜", "label": "ประวัติการเข้า"},
+    {"id": "insight", "icon": "🧠", "label": "ข้อมูลเชิงลึก"},
+    {"id": "manual", "icon": "📘", "label": "คู่มือ"},
+    {"id": "settings", "icon": "⚙️", "label": "ตั้งค่า"},
+]
+MODE_DEFAULTS = [
+    {"id": "activity", "icon": "📋", "label": "เช็คชื่อ"},
+    {"id": "room", "icon": "🚪", "label": "เข้าห้อง"},
+    {"id": "smile", "icon": "😊", "label": "ยิ้มหรือยัง"},
+]
+KIND_DEFAULTS = [
+    {"icon": "🇹🇭", "label": "กิจกรรมหน้าเสาธง"},
+    {"icon": "🌱", "label": "กิจกรรมพัฒนาผู้เรียน"},
+    {"icon": "📚", "label": "การเรียนรายวิชา"},
+    {"icon": "✨", "label": "กิจกรรมอื่นๆ"},
+]
+ALWAYS_VISIBLE = {"live", "settings"}    # the admin can never lock themselves out of these
 
 _lock = threading.Lock()
 
@@ -108,6 +137,10 @@ class Config(dict):
     def public(self) -> dict:
         d = dict(self)
         d["photo_dir"] = self.photo_dir
+        from .admin_api import _menu_list           # lazy: admin_api imports this module
+        d["nav_menus"] = _menu_list(d.get("nav_menus"), NAV_DEFAULTS)
+        d["scan_modes"] = _menu_list(d.get("scan_modes"), MODE_DEFAULTS)
+        d["activity_kinds"] = d.get("activity_kinds") or KIND_DEFAULTS
         if d.get("apps_script_token"):
             d["apps_script_token"] = "••••" + d["apps_script_token"][-4:]
         return d

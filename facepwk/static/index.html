@@ -42,7 +42,9 @@
   <button class="tab" data-page="people">👥 บุคลากร</button>
   <button class="tab" data-page="history">📜 ประวัติการเข้า</button>
   <button class="tab" data-page="insight">🧠 ข้อมูลเชิงลึก</button>
+  <button class="tab" data-page="manual">📘 คู่มือ</button>
   <button class="tab" data-page="settings">⚙️ ตั้งค่า</button>
+  <span id="navLinks" class="nav-links"></span>
   <div class="mode-pills" id="modeBar" title="เลือกระบบ (กดเลข 1 2 3 บนแป้นพิมพ์ก็ได้)">
     <button data-m="activity" title="1. เช็คชื่อกิจกรรม: หน้าเสาธง · พัฒนาผู้เรียน · เรียนรายวิชา">📋 <span>เช็คชื่อ</span></button>
     <button data-m="room" title="2. ใครเข้าห้องบ้าง: ตรวจคนเข้าห้อง พร้อมเสียงอ่านชื่อ">🚪 <span>เข้าห้อง</span></button>
@@ -100,8 +102,6 @@
           <h3>📋 เริ่มเช็คชื่อ</h3>
           <div class="field"><label>กิจกรรม</label>
             <div class="seg wrap" id="actKind">
-              <button data-v="กิจกรรมหน้าเสาธง" class="on">🇹🇭 หน้าเสาธง</button><button data-v="กิจกรรมพัฒนาผู้เรียน">🌱 พัฒนาผู้เรียน</button>
-              <button data-v="การเรียนรายวิชา">📚 รายวิชา</button><button data-v="กิจกรรมอื่นๆ">✨ อื่นๆ</button>
             </div></div>
           <div class="field"><label>ชื่อวิชา / กิจกรรม (ไม่ใส่ก็ได้)</label><input type="text" id="actTitle" placeholder="เช่น คณิตศาสตร์ ค21101 · ลูกเสือ · ชุมนุมดนตรี"></div>
           <div class="field"><label>ชั้น/ห้องที่ต้องมา (ไม่ใส่ = ทุกคน)</label><input type="text" id="actClasses" list="classList" placeholder="เช่น ม.1/2  หรือ  ม.1/2, ม.1/3  หรือ  ม.1 (ทั้งระดับ)">
@@ -235,16 +235,65 @@
     </div>
   </section>
 
+  <!-- ============================================================ MANUAL -->
+  <section class="page hidden" id="page-manual">
+    <div class="toolbar">
+      <h2 style="margin:0">📘 คู่มือการใช้งาน</h2>
+      <span style="flex:1"></span>
+      <a class="btn" href="/static/manual.html" target="_blank">↗️ เปิดในแท็บใหม่ / พิมพ์</a>
+    </div>
+    <iframe id="manualFrame" class="manual-frame" title="คู่มือการใช้งาน" loading="lazy"></iframe>
+  </section>
+
   <!-- ============================================================ SETTINGS -->
   <section class="page hidden" id="page-settings">
-    <div class="card hidden users-card" id="usersCard">
+    <div class="seg stabs" id="setTabs">
+      <button data-v="general" class="on">⚙️ ตั้งค่าระบบ</button><button data-v="menus">🧭 จัดการเมนู</button>
+      <button data-v="data">🗂️ จัดการข้อมูล</button><button data-v="users">👥 บัญชีผู้ใช้</button><button data-v="about">ℹ️ เกี่ยวกับระบบ</button>
+    </div>
+    <div class="card hidden" data-stab="menus" id="menusCard">
+      <h3>🧭 จัดการเมนู <span class="sub">ซ่อน/แสดง · เปลี่ยนชื่อและไอคอน · เลื่อนลำดับด้วย ▲ ▼ · เพิ่มเมนูใหม่</span></h3>
+      <div class="menu-grid">
+        <div><h4>📑 เมนูหลัก (แถบด้านบน)</h4><div class="mlist" id="mNav"></div>
+          <p class="hint">🔒 สแกนสด และ ตั้งค่า ซ่อนไม่ได้ (กันผู้ดูแลเข้าหน้าตั้งค่าไม่ได้)</p></div>
+        <div><h4>🎛️ ระบบสแกน (ปุ่ม 1 · 2 · 3)</h4><div class="mlist" id="mModes"></div>
+          <p class="hint">ต้องเปิดไว้อย่างน้อย 1 ระบบ · ระบบที่ซ่อนจะกดเลือกไม่ได้</p></div>
+        <div><h4>📋 ประเภทกิจกรรมเช็คชื่อ</h4><div class="mlist" id="mKinds"></div>
+          <button class="btn sm" id="mKindAdd">➕ เพิ่มประเภทกิจกรรม</button></div>
+        <div><h4>🔗 เมนูลิงก์เพิ่มเติม (เปิดเว็บในแท็บใหม่)</h4><div class="mlist" id="mLinks"></div>
+          <button class="btn sm" id="mLinkAdd">➕ เพิ่มเมนูลิงก์</button>
+          <p class="hint">เช่น 📗 Google Sheet บันทึกการเข้า · 🏫 เว็บไซต์โรงเรียน · 📝 แบบฟอร์มลา</p></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn ghost" id="mReset">↩️ คืนค่าเริ่มต้น</button><button class="btn pri" id="mSave">💾 บันทึกเมนู</button></div>
+    </div>
+    <div class="hidden" data-stab="data">
+      <div class="set-grid">
+        <div class="card"><h3>📦 ข้อมูลในเครื่อง <span class="sub"><button class="btn sm" id="dataReload">🔄</button></span></h3>
+          <div id="dataStats" class="small muted">กำลังโหลด ...</div>
+          <div class="row" style="margin-top:12px"><a class="btn pri" href="/api/admin/backup" id="btnBackup">💾 สำรองข้อมูล (ZIP)</a></div>
+          <p class="hint">ไฟล์สำรองมีฐานข้อมูล การตั้งค่า และรายชื่อ (ไม่รวมรูป) · เก็บไว้ในที่ปลอดภัย เพราะมีชื่อนักเรียนและบุคลากร 🔒</p></div>
+        <div class="card"><h3>🧹 ล้างข้อมูลเก่า</h3>
+          <div class="field"><label>เก็บข้อมูลย้อนหลัง (วัน)</label><input type="number" id="cleanDays" value="90" min="7" style="width:120px"></div>
+          <div class="clean-list">
+            <div><b>📸 ภาพตอนเข้าห้อง/เช็คชื่อ</b><span class="small muted">ลบเฉพาะรูปที่เก่ากว่านี้ รายการยังอยู่ครบ</span><button class="btn sm" data-clean="snapshots">🧹 ล้าง</button></div>
+            <div><b>❓ ใบหน้าที่ไม่รู้จัก</b><span class="small muted">ลบรายการและรูปคนแปลกหน้าที่เก่ากว่านี้</span><button class="btn sm" data-clean="unknowns">🧹 ล้าง</button></div>
+            <div><b>📬 คิวที่ส่งเข้า Sheet แล้ว</b><span class="small muted">ลบเฉพาะที่ส่งสำเร็จแล้ว (ในชีตยังอยู่)</span><button class="btn sm" data-clean="outbox">🧹 ล้าง</button></div>
+            <div><b>🚪 ประวัติการเข้าห้อง</b><span class="small muted">ลบถาวร แนะนำสำรองข้อมูลหรือดาวน์โหลด CSV ก่อน</span><button class="btn sm danger" data-clean="events">🗑️ ลบ</button></div>
+          </div></div>
+      </div>
+      <div class="card" style="margin-top:16px"><h3>📋 ประวัติการเช็คชื่อกิจกรรม <span class="sub" id="sesCount"></span></h3>
+        <div class="tbl-wrap" style="max-height:420px"><table class="t" id="sesTable"></table></div></div>
+    </div>
+    <div class="hidden" data-stab="about" id="aboutBox"></div>
+    <div class="card hidden users-card" id="usersCard" data-stab="users">
       <div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">👥 บัญชีผู้ใช้และทีมงาน</h3>
         <button class="btn pri" id="btnUserAdd">➕ เพิ่มบัญชี</button></div>
       <p class="small muted">ผู้ดูแลระบบเพิ่ม/แก้ไข/ระงับ/ลบบัญชี และตั้งรหัสผ่านใหม่ให้ทีมงานได้ · 👑 Admin424 คือบัญชีผู้ดูแลหลัก (ลบ/ระงับไม่ได้ รหัสผ่านเปลี่ยนได้โดยเจ้าของบัญชีเท่านั้น) ·
         <b>ผู้ดูแลระบบ</b> ตั้งค่า/ลงทะเบียนใบหน้า/ลบรายการ · <b>หัวหน้ากลุ่ม/เจ้าหน้าที่</b> ดูแดชบอร์ด ประวัติ บุคลากร และบันทึกเข้าด้วยตนเอง</p>
       <div style="overflow-x:auto"><table class="t users-tbl"><thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อที่แสดง</th><th>บทบาท</th><th>สถานะ</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody id="usersBody"></tbody></table></div>
     </div>
-    <div class="set-grid">
+    <div class="set-grid" data-stab="general">
       <div class="card">
         <h3>💻 โฟลเดอร์รูปต้นฉบับบุคลากร (ในเครื่อง)</h3>
         <p class="small muted" style="margin-top:0">ระบบอ่านรูปจากโฟลเดอร์นี้โดยตรง ไม่ต้องดาวน์โหลดจาก Google Drive ทุกครั้ง ·
@@ -313,6 +362,7 @@
         </div>
         <div class="field"><label class="row"><span class="switch"><input type="checkbox" data-k="mirror"><i></i></span> กลับภาพซ้าย-ขวาแบบกระจก</label></div>
         <div class="field"><label>ชื่อห้อง/จุดติดตั้ง</label><input type="text" data-k="room_name"></div>
+        <div class="field"><label>ชื่อหน่วยงาน (แสดงบนแถบหัวเว็บ)</label><input type="text" data-k="unit_name" placeholder="เช่น กลุ่มงานบริหารทั่วไป"></div>
       </div>
 
       <div class="card">
@@ -352,10 +402,10 @@
         <div class="row"><button class="btn sm" id="btnTestWelcome">🎬 ทดลองป๊อปอัพต้อนรับ</button></div>
       </div>
     </div>
-    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn pri" id="btnSave">💾 บันทึกการตั้งค่า</button></div>
+    <div class="row" data-stab="general" style="justify-content:flex-end;margin-top:16px"><button class="btn pri" id="btnSave">💾 บันทึกการตั้งค่า</button></div>
   </section>
 </main>
-<footer>😊 <b>Face PWK intelligent</b> v<span id="ver"></span> · พัฒนาโดย <b>BiGgy TeaCher</b> · โรงเรียนประสาทวิทยาคาร สพม.สุรินทร์ · ประมวลผลในเครื่องนี้ 100% 🔒</footer>
+<footer>😊 <b>Face PWK intelligent</b> v<span id="ver"></span> <span id="verDate"></span> · พัฒนาโดย <b>BiGgy TeaCher</b> · โรงเรียนประสาทวิทยาคาร สพม.สุรินทร์ · ประมวลผลในเครื่องนี้ 100% 🔒</footer>
 <div id="toasts"></div>
 <canvas id="confetti"></canvas>
 <script src="/static/app.js"></script>
